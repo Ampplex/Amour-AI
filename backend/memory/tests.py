@@ -1,8 +1,11 @@
 import json
+from datetime import timedelta
 from unittest.mock import patch
 from django.test import TestCase, Client
 from django.contrib.auth import get_user_model
-from memory.models import ContentReport
+from django.utils import timezone
+from memory.crypto import decrypt_chat_message, encrypt_chat_message
+from memory.models import ContentReport, PersonaChatMessage, PersonaRelationshipState
 
 User = get_user_model()
 
@@ -69,3 +72,230 @@ class ContentReportTests(TestCase):
         data = response.json()
         self.assertFalse(data["success"])
         self.assertEqual(data["error"], "A report reason is required.")
+
+
+class ChatMemoryRegenerateAndToneTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.user_id = "qa-user-123"
+        self.persona_id = "taehyung-persona-1"
+        self.namespace = f"usr_{self.user_id}_persona_{self.persona_id}"
+
+    @patch("memory.views.store_memory_for_user")
+    @patch("memory.views.generate_companion_reply")
+    def test_regenerate_normal_reply_excludes_turn_passes_rejected_variants_and_exposes_story_tone(
+        self,
+        mock_generate,
+        _mock_store,
+    ):
+        mock_generate.side_effect = [
+            {
+                "success": True,
+                "reply": "First reply opening line.",
+                "conflict_stage": 0,
+                "story_tone": "mature",
+                "context": "",
+                "model": "test-model",
+            },
+            {
+                "success": True,
+                "reply": "Brand new regenerated reply.",
+                "conflict_stage": 0,
+                "story_tone": "mature",
+                "context": "",
+                "model": "test-model",
+            },
+        ]
+
+        res1 = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps(
+                {
+                    "message": "Staying? Where",
+                    "user_id": self.user_id,
+                    "persona_id": self.persona_id,
+                    "persona_name": "Taehyung",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res1.status_code, 200)
+        data1 = res1.json()
+        self.assertEqual(data1["story_tone"], "mature")
+        bot_msg_id = data1["id"]
+
+        res2 = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps(
+                {
+                    "regenerate_bot_message_id": bot_msg_id,
+                    "message": "Staying? Where",
+                    "user_id": self.user_id,
+                    "persona_id": self.persona_id,
+                    "persona_name": "Taehyung",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res2.status_code, 200)
+        data2 = res2.json()
+        self.assertEqual(data2["reply"], "Brand new regenerated reply.")
+        self.assertEqual(data2["variants"], ["First reply opening line.", "Brand new regenerated reply."])
+        self.assertEqual(data2["story_tone"], "mature")
+
+        regen_kwargs = mock_generate.call_args_list[1].kwargs
+        self.assertTrue(regen_kwargs["is_regenerate"])
+        self.assertEqual(regen_kwargs["rejected_variants"], ["First reply opening line."])
+        self.assertEqual(regen_kwargs["conversation_history"], [])
+        self.assertFalse(regen_kwargs["is_autonomous_continue"])
+
+        get_res = self.client.get(f"/api/memory/chat/?persona_id={self.persona_id}&user_id={self.user_id}")
+        self.assertEqual(get_res.status_code, 200)
+        self.assertEqual(get_res.json()["story_tone"], "mature")
+
+    @patch("memory.views.store_memory_for_user")
+    @patch("memory.views.generate_companion_reply")
+    def test_regenerate_autonomous_continue_preserves_prior_user_turn_and_excludes_only_target_bot(
+        self,
+        mock_generate,
+        _mock_store,
+    ):
+        base_time = timezone.now() - timedelta(minutes=5)
+        u1 = PersonaChatMessage.objects.create(
+            user_identifier=self.user_id,
+            persona_identifier=self.persona_id,
+            namespace=self.namespace,
+            sender="user",
+            text=encrypt_chat_message("Uhhhhuh...taking care of wife", user_id=self.user_id),
+        )
+        b1 = PersonaChatMessage.objects.create(
+            user_identifier=self.user_id,
+            persona_identifier=self.persona_id,
+            namespace=self.namespace,
+            sender="bot",
+            text=encrypt_chat_message("I step closer with a slow grin.", user_id=self.user_id),
+            response_metadata={"variants": [encrypt_chat_message("I step closer with a slow grin.", user_id=self.user_id)]},
+        )
+        b2_text = "I tilt your chin up softly."
+        b2_enc = encrypt_chat_message(b2_text, user_id=self.user_id)
+        b2 = PersonaChatMessage.objects.create(
+            user_identifier=self.user_id,
+            persona_identifier=self.persona_id,
+            namespace=self.namespace,
+            sender="bot",
+            text=b2_enc,
+            response_metadata={"variants": [b2_enc], "active_variant_index": 0},
+        )
+        PersonaChatMessage.objects.filter(id=u1.id).update(created_at=base_time)
+        PersonaChatMessage.objects.filter(id=b1.id).update(created_at=base_time + timedelta(seconds=10))
+        PersonaChatMessage.objects.filter(id=b2.id).update(created_at=base_time + timedelta(seconds=20))
+
+        PersonaRelationshipState.objects.create(
+            user_identifier=self.user_id,
+            persona_identifier=self.persona_id,
+            story_tone="mature",
+        )
+
+        mock_generate.return_value = {
+            "success": True,
+            "reply": "I lean into your space without hesitation.",
+            "conflict_stage": 0,
+            "story_tone": "mature",
+            "context": "",
+            "model": "test-model",
+        }
+
+        # Simulate mobile client payload (which sends earlier U1 edit_message_id) OR direct autonomous regen
+        res = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps(
+                {
+                    "regenerate_bot_message_id": str(b2.id),
+                    "edit_message_id": str(u1.id),
+                    "message": "Uhhhhuh...taking care of wife",
+                    "user_id": self.user_id,
+                    "persona_id": self.persona_id,
+                    "persona_name": "Taehyung",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["id"], str(b2.id))
+        self.assertEqual(data["variants"], [b2_text, "I lean into your space without hesitation."])
+
+        gen_kwargs = mock_generate.call_args.kwargs
+        self.assertTrue(gen_kwargs["is_regenerate"])
+        self.assertTrue(gen_kwargs["is_autonomous_continue"])
+        self.assertEqual(gen_kwargs["rejected_variants"], [b2_text])
+        self.assertEqual(
+            gen_kwargs["conversation_history"],
+            [
+                {"role": "user", "content": "Uhhhhuh...taking care of wife"},
+                {"role": "assistant", "content": "I step closer with a slow grin."},
+            ],
+        )
+        self.assertEqual(
+            PersonaChatMessage.objects.filter(
+                user_identifier=self.user_id,
+                persona_identifier=self.persona_id,
+                sender="user",
+            ).count(),
+            1,
+        )
+        b1.refresh_from_db()
+        self.assertEqual(decrypt_chat_message(b1.text, user_id=self.user_id), "I step closer with a slow grin.")
+
+    @patch("memory.views.store_memory_for_user")
+    @patch("memory.views.generate_companion_reply")
+    def test_regenerate_greeting_without_user_turn_excludes_greeting_and_creates_no_user_row(
+        self,
+        mock_generate,
+        _mock_store,
+    ):
+        b0_text = "Original greeting text."
+        b0_enc = encrypt_chat_message(b0_text, user_id=self.user_id)
+        b0 = PersonaChatMessage.objects.create(
+            user_identifier=self.user_id,
+            persona_identifier=self.persona_id,
+            namespace=self.namespace,
+            sender="bot",
+            text=b0_enc,
+            response_metadata={"variants": [b0_enc], "active_variant_index": 0},
+        )
+        mock_generate.return_value = {
+            "success": True,
+            "reply": "Fresh opening greeting.",
+            "conflict_stage": 0,
+            "story_tone": "default",
+            "context": "",
+            "model": "test-model",
+        }
+
+        res = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps(
+                {
+                    "regenerate_bot_message_id": str(b0.id),
+                    "message": b0_text,
+                    "user_id": self.user_id,
+                    "persona_id": self.persona_id,
+                    "persona_name": "Taehyung",
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        gen_kwargs = mock_generate.call_args.kwargs
+        self.assertTrue(gen_kwargs["is_regenerate"])
+        self.assertEqual(gen_kwargs["rejected_variants"], [b0_text])
+        self.assertEqual(gen_kwargs["conversation_history"], [])
+        self.assertEqual(
+            PersonaChatMessage.objects.filter(
+                user_identifier=self.user_id,
+                persona_identifier=self.persona_id,
+                sender="user",
+            ).count(),
+            0,
+        )

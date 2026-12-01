@@ -185,6 +185,7 @@ class ChatMemoryView(APIView):
                 "has_more": end < total_count,
                 "conflict_stage": current_conflict_stage,
                 "conflict_level": current_conflict_stage,
+                "story_tone": current_story_tone,
             },
             status=status.HTTP_200_OK,
         )
@@ -243,10 +244,46 @@ class ChatMemoryView(APIView):
 
         from .models import PersonaChatMessage
 
-        # Resolve message to edit if edit_message_id is supplied
+        # Resolve target messages when regenerating a bot reply or editing a user message
         user_msg_to_edit = None
         existing_bot_reply = None
-        if edit_message_id:
+        if regenerate_bot_message_id:
+            import uuid as uuid_pkg
+            try:
+                parsed_bot_uuid = uuid_pkg.UUID(regenerate_bot_message_id)
+                existing_bot_reply = PersonaChatMessage.objects.filter(
+                    id=parsed_bot_uuid,
+                    user_identifier=str(user_id),
+                    persona_identifier=str(persona_id),
+                    sender="bot",
+                ).first()
+            except (ValueError, TypeError):
+                pass
+
+            if not existing_bot_reply:
+                existing_bot_reply = PersonaChatMessage.objects.filter(
+                    client_message_id=regenerate_bot_message_id,
+                    user_identifier=str(user_id),
+                    persona_identifier=str(persona_id),
+                    sender="bot",
+                ).first()
+
+            if existing_bot_reply:
+                prev_turn = PersonaChatMessage.objects.filter(
+                    user_identifier=str(user_id),
+                    persona_identifier=str(persona_id),
+                    created_at__lt=existing_bot_reply.created_at,
+                ).order_by("-created_at").first()
+
+                # Only attach the immediately preceding user message when regenerating a normal reply.
+                # If the immediately preceding turn is another bot reply, this was an autonomous continue.
+                if prev_turn and prev_turn.sender == "bot":
+                    is_autonomous_continue = True
+                    message = ""
+                elif prev_turn and prev_turn.sender == "user" and not is_autonomous_continue:
+                    user_msg_to_edit = prev_turn
+
+        if edit_message_id and not regenerate_bot_message_id:
             import uuid as uuid_pkg
             try:
                 parsed_uuid = uuid_pkg.UUID(edit_message_id)
@@ -279,35 +316,6 @@ class ChatMemoryView(APIView):
                     sender="bot",
                     created_at__gte=user_msg_to_edit.created_at,
                 ).order_by("created_at").first()
-
-        if regenerate_bot_message_id and not existing_bot_reply:
-            import uuid as uuid_pkg
-            try:
-                parsed_bot_uuid = uuid_pkg.UUID(regenerate_bot_message_id)
-                existing_bot_reply = PersonaChatMessage.objects.filter(
-                    id=parsed_bot_uuid,
-                    user_identifier=str(user_id),
-                    persona_identifier=str(persona_id),
-                    sender="bot",
-                ).first()
-            except (ValueError, TypeError):
-                pass
-
-            if not existing_bot_reply:
-                existing_bot_reply = PersonaChatMessage.objects.filter(
-                    client_message_id=regenerate_bot_message_id,
-                    user_identifier=str(user_id),
-                    persona_identifier=str(persona_id),
-                    sender="bot",
-                ).first()
-
-            if existing_bot_reply and not user_msg_to_edit:
-                user_msg_to_edit = PersonaChatMessage.objects.filter(
-                    user_identifier=str(user_id),
-                    persona_identifier=str(persona_id),
-                    sender="user",
-                    created_at__lte=existing_bot_reply.created_at,
-                ).order_by("-created_at").first()
 
         # Client Message ID Idempotency Check (bypassed if editing or regenerating an existing message)
         existing_msg = None
@@ -469,8 +477,8 @@ class ChatMemoryView(APIView):
         exclude_turn_ids = []
         if user_msg_to_edit:
             exclude_turn_ids.append(user_msg_to_edit.id)
-            if existing_bot_reply:
-                exclude_turn_ids.append(existing_bot_reply.id)
+        if existing_bot_reply:
+            exclude_turn_ids.append(existing_bot_reply.id)
 
         turns_filter = PersonaChatMessage.objects.filter(
             user_identifier=str(user_id),
@@ -514,7 +522,7 @@ class ChatMemoryView(APIView):
                     logger.warning(f"Could not update edited user message in DB: {e}")
             elif existing_msg:
                 user_msg_record = existing_msg
-            else:
+            elif not regenerate_bot_message_id:
                 # Clean up any trailing orphaned incomplete user message at the tail of the conversation
                 # so retrying never leaves duplicate or unanswered user messages in PostgreSQL
                 try:
@@ -566,6 +574,27 @@ class ChatMemoryView(APIView):
         if reply_length not in ("default", "short", "long"):
             reply_length = "default"
 
+        is_regenerate = bool(regenerate_bot_message_id and existing_bot_reply)
+        rejected_variants = []
+        if is_regenerate:
+            raw_existing_variants = list((existing_bot_reply.response_metadata or {}).get("variants") or [])
+            if not raw_existing_variants and existing_bot_reply.text:
+                raw_existing_variants = [existing_bot_reply.text]
+            for raw_variant in raw_existing_variants:
+                if not raw_variant:
+                    continue
+                decrypted_variant = decrypt_chat_message(
+                    raw_variant,
+                    user_id=str(user_id),
+                    client_key=user_key,
+                ).strip()
+                if (
+                    decrypted_variant
+                    and not decrypted_variant.startswith("[🔒")
+                    and not decrypted_variant.startswith("[Decryption Error")
+                ):
+                    rejected_variants.append(decrypted_variant)
+
         try:
             result = generate_companion_reply(
                 message=message,
@@ -585,6 +614,8 @@ class ChatMemoryView(APIView):
                 reply_length=reply_length,
                 is_autonomous_continue=is_autonomous_continue,
                 story_tone=current_story_tone,
+                is_regenerate=is_regenerate,
+                rejected_variants=rejected_variants,
             )
 
             if result.get("success") is False:
@@ -725,7 +756,7 @@ class ChatMemoryView(APIView):
 
                             mem_entry = (
                                 f"Assistant: {reply_text}"
-                                if is_autonomous_continue
+                                if is_autonomous_continue or (is_regenerate and not user_msg_record)
                                 else f"User: {message.strip()}\nAssistant: {reply_text}"
                             )
                             store_memory_for_user(
@@ -766,6 +797,7 @@ class ChatMemoryView(APIView):
                     "active_variant_index": active_variant_idx,
                     "conflict_stage": new_conflict_stage,
                     "conflict_level": new_conflict_stage,
+                    "story_tone": resulting_story_tone,
                     "context": result.get("context", ""),
                     "namespace": namespace,
                     "persona_id": persona_id,

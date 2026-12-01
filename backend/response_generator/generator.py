@@ -31,7 +31,7 @@ MIN_RECENT_HISTORY_TURNS = 4
 MAX_SINGLE_HISTORY_TURN_CHARS = 1500
 
 AUTONOMOUS_NEXT_BEAT_CUE = (
-    "[Output ONLY your brand-new next action and dialogue—never repeat, recap, or combine anything from your previous messages.]"
+    "[Advance the scene immediately with a bold new action and fresh dialogue—take full narrative lead and never repeat earlier lines.]"
 )
 AUTONOMOUS_RETRY_BEAT_CUE = (
     "[Output ONLY fresh new lines advancing the scene from here—never reuse, merge, or paraphrase anything from your earlier messages.]"
@@ -58,6 +58,7 @@ _LEGACY_META_USER_PREFIXES = (
     "[follow-up beat",
     "[output only your brand-new",
     "[output only fresh new",
+    "[advance the scene",
 )
 
 
@@ -90,6 +91,57 @@ def _is_echoing_previous_reply(candidate: str, previous_assistant_turns: list[st
             return True
 
     return False
+
+
+def _scrub_rejected_variants_from_memory(memory_context: str, rejected_variants: list[str]) -> str:
+    """Remove Reeve memory blocks that echo a rejected reply during regeneration."""
+    if not memory_context or not rejected_variants:
+        return memory_context
+
+    kept_blocks = []
+    for block in memory_context.split("\n\n"):
+        clean_block = block.strip()
+        if not clean_block:
+            continue
+        if "[PENDING" in clean_block:
+            pending_parts = re.split(r"(?=\[PENDING\b)", clean_block)
+            header = ""
+            kept_pending = []
+            for part in pending_parts:
+                clean_part = part.strip()
+                if not clean_part:
+                    continue
+                if not clean_part.startswith("[PENDING"):
+                    header = clean_part
+                elif not _is_echoing_previous_reply(clean_part, rejected_variants):
+                    kept_pending.append(clean_part)
+            if kept_pending:
+                if header:
+                    kept_blocks.append("\n".join([header, *kept_pending]))
+                else:
+                    kept_blocks.append("\n".join(kept_pending))
+            continue
+        if _is_echoing_previous_reply(clean_block, rejected_variants):
+            continue
+        kept_blocks.append(clean_block)
+    return "\n\n".join(kept_blocks)
+
+
+def _count_trailing_assistant_streak(conversation_history: list | None) -> int:
+    """Count consecutive trailing assistant turns to rotate autonomous continuation beats."""
+    streak = 0
+    for turn in reversed(conversation_history or []):
+        role = turn.get("role")
+        content = turn.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        if role == "assistant":
+            streak += 1
+        elif role == "user":
+            if content.strip().lower().startswith(_LEGACY_META_USER_PREFIXES):
+                continue
+            break
+    return streak
 
 
 def _strip_silence_complaint_sentences(text: str) -> str:
@@ -291,6 +343,8 @@ def generate_companion_reply(
     reply_length: str = "default",
     is_autonomous_continue: bool = False,
     story_tone: str = "default",
+    is_regenerate: bool = False,
+    rejected_variants: list[str] | None = None,
 ) -> dict:
     """
     Single-prompt AI persona response generation.
@@ -330,6 +384,8 @@ def generate_companion_reply(
         memory_context = re.sub(r"\bAssistant\s*\(continued\):", "Assistant:", memory_context, flags=re.IGNORECASE)
         if is_autonomous:
             memory_context = _strip_silence_complaint_sentences(memory_context)
+        if is_regenerate and rejected_variants:
+            memory_context = _scrub_rejected_variants_from_memory(memory_context, rejected_variants)
         memory_context = _cap_memory_context(memory_context)
 
     # 2. Build the single comprehensive roleplay system prompt
@@ -338,11 +394,22 @@ def generate_companion_reply(
         clean_tone = "default"
 
     # Pure LLM-driven tone classification via Bedrock (no hardcoded regex)
-    if clean_msg and not is_autonomous_continue:
+    last_assistant_msg = next(
+        (
+            turn["content"]
+            for turn in reversed(conversation_history or [])
+            if turn.get("role") == "assistant" and isinstance(turn.get("content"), str)
+        ),
+        "",
+    )
+    if clean_msg and not is_autonomous and not is_regenerate:
         clean_tone = classify_tone_with_bedrock(
             user_message=clean_msg,
             current_tone=clean_tone,
+            last_assistant_message=last_assistant_msg,
         )
+
+    autonomous_streak = _count_trailing_assistant_streak(conversation_history) if is_autonomous else 0
 
     system_prompt = build_roleplay_system_prompt(
         persona_name=persona_name,
@@ -358,8 +425,11 @@ def generate_companion_reply(
         has_history=bool(conversation_history),
         allow_user_name=allow_name,
         reply_length=reply_length,
-        is_autonomous_continue=is_autonomous_continue,
+        is_autonomous_continue=is_autonomous,
         story_tone=clean_tone,
+        is_regenerate=is_regenerate,
+        rejected_variants=rejected_variants,
+        autonomous_streak=autonomous_streak,
     )
 
     # 3 & 4. Direct LLM call with fallback model chain & TPM-safe token runways
@@ -380,7 +450,14 @@ def generate_companion_reply(
         if turn.get("role") == "assistant" and isinstance(turn.get("content"), str) and turn["content"].strip()
     ][-3:]
 
-    cues_to_try = [AUTONOMOUS_NEXT_BEAT_CUE, AUTONOMOUS_RETRY_BEAT_CUE] if is_autonomous else [None]
+    clean_rejected = [v.strip() for v in (rejected_variants or []) if isinstance(v, str) and v.strip()]
+    if is_autonomous:
+        cues_to_try = [AUTONOMOUS_NEXT_BEAT_CUE, AUTONOMOUS_RETRY_BEAT_CUE]
+    elif is_regenerate:
+        cues_to_try = [None, None]  # allow 1 retry if regenerated draft still clones a rejected variant
+    else:
+        cues_to_try = [None]
+
     reply = ""
     successful_model = None
 
@@ -392,17 +469,23 @@ def generate_companion_reply(
             is_autonomous=is_autonomous,
             autonomous_cue=cue or AUTONOMOUS_NEXT_BEAT_CUE,
         )
-        if is_autonomous:
+        if is_regenerate:
+            temp = 1.0 if attempt_idx == 0 else 1.08
+            freq_pen = 0.45 if attempt_idx == 0 else 0.65
+            pres_pen = 0.6 if attempt_idx == 0 else 0.75
+        elif is_autonomous:
+            temp = 0.92 if attempt_idx == 0 else 0.85
             freq_pen = 0.45 if attempt_idx == 0 else 0.6
             pres_pen = 0.5 if attempt_idx == 0 else 0.6
         else:
-            freq_pen = 0.2
-            pres_pen = 0.2
+            temp = 0.88
+            freq_pen = 0.25
+            pres_pen = 0.25
 
         raw_text, attempt_model = call_llm(
             messages=messages,
             max_tokens=target_max_tokens,
-            temperature=0.88 if attempt_idx == 0 else 0.78,
+            temperature=temp,
             frequency_penalty=freq_pen,
             presence_penalty=pres_pen,
         )
@@ -417,14 +500,17 @@ def generate_companion_reply(
         )
         reply = candidate_reply
         successful_model = attempt_model
-        if not is_autonomous:
-            break
-        has_silence_leak = bool(_AUTONOMOUS_LEAK_PATTERN.search(candidate_reply))
-        has_echo_leak = _is_echoing_previous_reply(candidate_reply, recent_assistant_texts)
+
+        has_silence_leak = is_autonomous and bool(_AUTONOMOUS_LEAK_PATTERN.search(candidate_reply))
+        echo_targets = (recent_assistant_texts if is_autonomous else []) + (clean_rejected if is_regenerate else [])
+        has_echo_leak = bool(echo_targets) and _is_echoing_previous_reply(candidate_reply, echo_targets)
+
         if not has_silence_leak and not has_echo_leak:
             break
         logger.info(
-            "Autonomous reply triggered retry guard (silence_leak=%s, echo_leak=%s).",
+            "Reply triggered retry guard (autonomous=%s, regenerate=%s, silence_leak=%s, echo_leak=%s).",
+            is_autonomous,
+            is_regenerate,
             has_silence_leak,
             has_echo_leak,
         )

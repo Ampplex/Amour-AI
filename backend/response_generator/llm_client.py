@@ -287,6 +287,8 @@ def _call_bedrock_model(
     messages: list,
     max_tokens: int,
     temperature: float,
+    frequency_penalty: float = 0.0,
+    presence_penalty: float = 0.0,
 ) -> str | None:
     """Call one Bedrock Converse model and record its usage or failure."""
     attempt_started_at = None
@@ -299,6 +301,8 @@ def _call_bedrock_model(
             else:
                 system_blocks.append({"text": "/no_think"})
 
+        # Bedrock Converse drops OpenAI frequency/presence penalties; widen topP on high-penalty turns.
+        target_top_p = 0.95 if max(frequency_penalty, presence_penalty) >= 0.45 else 0.9
         client = boto3.client("bedrock-runtime", region_name=region)
         attempt_started_at = time.time()
         response = client.converse(
@@ -308,7 +312,7 @@ def _call_bedrock_model(
             inferenceConfig={
                 "maxTokens": max_tokens,
                 "temperature": temperature,
-                "topP": 0.9,
+                "topP": target_top_p,
             },
         )
         duration = time.time() - attempt_started_at
@@ -391,6 +395,8 @@ def _call_bedrock_models(
     messages: list,
     max_tokens: int,
     temperature: float,
+    frequency_penalty: float = 0.0,
+    presence_penalty: float = 0.0,
 ) -> tuple[str | None, str | None]:
     """Try Bedrock model IDs in order, skipping models in cooldown."""
     region = _bedrock_region_from_endpoint(endpoint)
@@ -405,6 +411,8 @@ def _call_bedrock_models(
             messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
         )
         if raw_text:
             return raw_text, model_id
@@ -611,6 +619,8 @@ def call_llm(
             messages=messages,
             max_tokens=max_tokens,
             temperature=temperature,
+            frequency_penalty=frequency_penalty,
+            presence_penalty=presence_penalty,
         )
 
     groq_was_rate_limited = False
@@ -664,6 +674,8 @@ def call_llm(
                 messages=messages,
                 max_tokens=max_tokens,
                 temperature=temperature,
+                frequency_penalty=frequency_penalty,
+                presence_penalty=presence_penalty,
             )
 
     return None, None

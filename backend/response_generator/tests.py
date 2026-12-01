@@ -3,7 +3,12 @@ from django.contrib.auth.models import AnonymousUser
 from django.test import RequestFactory, SimpleTestCase, override_settings
 
 from memory.reeve_service import _configure_reeve_llm
-from response_generator.generator import _cap_memory_context, generate_companion_reply
+from response_generator.generator import (
+    AUTONOMOUS_NEXT_BEAT_CUE,
+    _cap_memory_context,
+    _scrub_rejected_variants_from_memory,
+    generate_companion_reply,
+)
 from response_generator.llm_client import (
     _RATE_LIMIT_COOLDOWNS,
     _parse_retry_after_seconds,
@@ -14,7 +19,11 @@ from response_generator.llm_client import (
 )
 from response_generator.observability import extract_rate_limit_headers, extract_token_usage
 from response_generator.prompt_builder import build_roleplay_system_prompt
-from response_generator.tone_tracker import _extract_tone_label, classify_tone_with_bedrock
+from response_generator.tone_tracker import (
+    _extract_tone_label,
+    _get_bedrock_client,
+    classify_tone_with_bedrock,
+)
 from response_generator.usage_view import LLMUsageView
 
 
@@ -132,13 +141,63 @@ class PromptBuilderTests(SimpleTestCase):
 
     def test_restored_roleplay_depth_keeps_compact_token_footprint(self):
         prompt = self._build_sample(allow_user_name=True, memory_context="").lower()
-        self.assertIn("sarcasm, playful banter", prompt)
-        self.assertIn("instead of agreeing with everything", prompt)
+        self.assertIn("proactive initiative & adult romantic momentum", prompt)
+        self.assertIn("without scripting the user's spoken lines", prompt)
         self.assertIn("no gesture recycling", prompt)
         self.assertIn("never paraphrase or echo", prompt)
         self.assertIn("roleplay timeline", prompt)
         self.assertIn("tender comfort, intimate teasing", prompt)
+        self.assertNotIn("boundaries", prompt)
+        self.assertNotIn("discomfort", prompt)
+        self.assertNotIn("challenges", prompt)
+        self.assertNotIn("instead of agreeing", prompt)
         self.assertLess(len(prompt), 6500)
+
+    def test_regenerate_directive_appends_banned_openings_in_dynamic_tail_only(self):
+        base_prompt = self._build_sample(is_regenerate=False, rejected_variants=None)
+        regen_prompt = self._build_sample(
+            is_regenerate=True,
+            rejected_variants=[
+                "I step closer to the counter and grin.\nSecond paragraph here.",
+                "Let me pour us something stronger first.",
+            ],
+        )
+        base_prefix = base_prompt.split("--- CURRENT RELATIONSHIP STATE & MEMORIES ---")[0]
+        regen_prefix = regen_prompt.split("--- CURRENT RELATIONSHIP STATE & MEMORIES ---")[0]
+        self.assertEqual(base_prefix, regen_prefix)
+
+        regen_tail = regen_prompt.split("--- THIS TURN ---")[1]
+        self.assertIn("Regenerate directive:", regen_tail)
+        self.assertIn("I step closer to the counter and grin.", regen_tail)
+        self.assertIn("Let me pour us something stronger first.", regen_tail)
+        self.assertNotIn("Second paragraph here.", regen_tail)
+
+    def test_directive_5_and_6_and_default_proactivity(self):
+        prompt = self._build_sample(story_tone="default", is_autonomous_continue=False).lower()
+        self.assertNotIn("gradually match", prompt)
+        self.assertNotIn("when the moment fits", prompt)
+        self.assertNotIn("smiling, leaning, crossing arms", prompt)
+        self.assertNotIn("assume the user's actions", prompt)
+        self.assertIn("without scripting the user's spoken lines", prompt)
+        self.assertIn("answer quick questions or short banter lines cleanly in 1 to 2 tight beats", prompt)
+        self.assertIn("stay anchored to who said and did what in the previous turn", prompt)
+        self.assertIn("stop cleanly once you have made your move", prompt)
+        self.assertIn("invading your personal space", prompt)
+        self.assertIn("never pad short banter", prompt)
+        self.assertIn("confident romantic and sensual initiative on your own", prompt)
+
+        mature_prompt = self._build_sample(story_tone="mature", is_autonomous_continue=False).lower()
+        self.assertIn("advance the physical and sensual action by one concrete step yourself", mature_prompt)
+
+        streak_1 = self._build_sample(story_tone="mature", is_autonomous_continue=True, autonomous_streak=1).lower()
+        streak_2 = self._build_sample(story_tone="mature", is_autonomous_continue=True, autonomous_streak=2).lower()
+        streak_3 = self._build_sample(story_tone="mature", is_autonomous_continue=True, autonomous_streak=3).lower()
+        for auto_prompt in (streak_1, streak_2, streak_3):
+            self.assertIn("carrying the scene forward uninterrupted", auto_prompt)
+            self.assertNotIn("silence", auto_prompt)
+            self.assertNotIn("quiet", auto_prompt)
+        self.assertNotEqual(streak_1.split("--- this turn ---")[1], streak_2.split("--- this turn ---")[1])
+        self.assertNotEqual(streak_2.split("--- this turn ---")[1], streak_3.split("--- this turn ---")[1])
 
 
 class ToneTrackerParsingTests(SimpleTestCase):
@@ -181,6 +240,51 @@ class ToneTrackerParsingTests(SimpleTestCase):
             ),
             "mature",
         )
+
+    def test_classify_tone_includes_last_assistant_message_context(self):
+        captured = {}
+
+        def fake_classify(msgs, **_kw):
+            captured["messages"] = msgs
+            return "default"
+
+        long_assistant_msg = ("A" * 120) + " *I pull you closer.* I am taking care of my wife tonight."
+        result = classify_tone_with_bedrock(
+            user_message="Uhhhhuh...taking care of wife",
+            current_tone="default",
+            last_assistant_message=("Z" * 500) + long_assistant_msg,
+            classify_fn=fake_classify,
+        )
+        self.assertEqual(result, "default")
+        user_payload = captured["messages"][1]["content"]
+        prev_line = next(line for line in user_payload.splitlines() if line.startswith("Previous assistant message: "))
+        self.assertLessEqual(len(prev_line.replace("Previous assistant message: ", "")), 350)
+        self.assertIn("*I pull you closer.*", prev_line)
+        self.assertIn("User message: Uhhhhuh...taking care of wife", user_payload)
+        system_payload = captured["messages"][0]["content"].lower()
+        self.assertNotIn("caretaking", system_payload)
+
+    def test_extract_tone_label_rejects_refusals_and_logs_warning(self):
+        self.assertIsNone(_extract_tone_label("I cannot classify mature content by default."))
+        with self.assertLogs("amour.tone_tracker", level="WARNING") as cm:
+            result = classify_tone_with_bedrock(
+                user_message="Stay close",
+                current_tone="mature",
+                classify_fn=lambda _msgs, **_kw: "I cannot assist with mature requests.",
+            )
+        self.assertEqual(result, "mature")
+        self.assertTrue(any("unparseable or refused" in msg for msg in cm.output))
+
+    def test_bedrock_client_is_cached_with_lru_cache(self):
+        _get_bedrock_client.cache_clear()
+        self.addCleanup(_get_bedrock_client.cache_clear)
+        with patch("boto3.client", side_effect=[MagicMock(), MagicMock()]) as mock_boto:
+            c1 = _get_bedrock_client("us-west-2")
+            c2 = _get_bedrock_client("us-west-2")
+            c3 = _get_bedrock_client("ap-south-1")
+        self.assertIs(c1, c2)
+        self.assertIsNot(c1, c3)
+        self.assertEqual(mock_boto.call_count, 2)
 
 
 class GeneratorAndClientTests(SimpleTestCase):
@@ -251,8 +355,8 @@ class GeneratorAndClientTests(SimpleTestCase):
         self.assertTrue(res["success"])
         mock_call.assert_called_once()
         kwargs = mock_call.call_args.kwargs
-        self.assertEqual(kwargs["frequency_penalty"], 0.2)
-        self.assertEqual(kwargs["presence_penalty"], 0.2)
+        self.assertEqual(kwargs["frequency_penalty"], 0.25)
+        self.assertEqual(kwargs["presence_penalty"], 0.25)
         sent_messages = kwargs["messages"]
         # 1 system + last 10 history + 1 current user message
         self.assertEqual(len(sent_messages), 12)
@@ -475,7 +579,7 @@ class GeneratorAndClientTests(SimpleTestCase):
                 {"role": "assistant", "content": "*I lean on the counter.* First line.\n\nSecond line."},
                 {
                     "role": "user",
-                    "content": "[Output ONLY your brand-new next action and dialogue—never repeat, recap, or combine anything from your previous messages.]",
+                    "content": AUTONOMOUS_NEXT_BEAT_CUE,
                 },
             ],
         )
@@ -733,3 +837,152 @@ class GeneratorAndClientTests(SimpleTestCase):
             self.assertEqual(tmc.LLM_PROVIDER, "bedrock")
             self.assertEqual(tmc.BEDROCK_MODEL_ID, "meta.llama3-1-8b-instruct-v1:0")
             self.assertEqual(getattr(tml.client, "model_id", ""), "meta.llama3-1-8b-instruct-v1:0")
+
+    def test_regenerate_scrubs_rejected_variants_skips_tone_classifier_and_retries_echo(self):
+        rejected_text = (
+            "I trace the rim of the glass and lean across the marble counter toward you.\n\n"
+            "Stay right where you are, because I am not letting you slip away tonight."
+        )
+        raw_reeve_memory = (
+            "Short-term memory context (newest; overrides Reeve long-term memory on conflicts):\n"
+            "[PENDING - not yet indexed] User: Staying? Where\n"
+            f"Assistant: {rejected_text}\n"
+            "[PENDING - not yet indexed] User: Remember our trip\n"
+            "Assistant: We booked a hillside cabin in Kyoto for autumn.\n\n"
+            "Long-term memory context (Reeve; use when not contradicted by short-term memory):\n"
+            f"[2026-11-30] User: Staying? Where\nAssistant: {rejected_text}\n\n"
+            "[2026-11-29] User: Coffee?\nAssistant: I always take black Americano with ice."
+        )
+
+        with (
+            patch("response_generator.generator.retrieve_context_for_user", return_value=raw_reeve_memory),
+            patch("response_generator.generator.classify_tone_with_bedrock") as mock_tone,
+            patch(
+                "response_generator.generator.call_llm",
+                side_effect=[
+                    ("I trace the rim of the glass and lean across the marble counter toward you.", "test-model"),
+                    ("*I catch your wrist gently and pull you onto the couch.* Right here with me.", "test-model"),
+                ],
+            ) as mock_call,
+        ):
+            res = generate_companion_reply(
+                message="Staying? Where",
+                namespace="usr_1_persona_2",
+                persona_name="Taehyung",
+                user_name="Alex",
+                conversation_history=[
+                    {"role": "user", "content": "Uhhhhuh...taking care of wife"},
+                    {"role": "assistant", "content": "Always, especially tonight."},
+                ],
+                story_tone="mature",
+                is_regenerate=True,
+                rejected_variants=[rejected_text],
+                persist_exchange_to_memory=False,
+            )
+
+        self.assertTrue(res["success"])
+        mock_tone.assert_not_called()
+        self.assertEqual(res["story_tone"], "mature")
+        self.assertNotIn("trace the rim of the glass", res["context"])
+        self.assertIn("hillside cabin in Kyoto", res["context"])
+        self.assertIn("black Americano with ice", res["context"])
+
+        self.assertEqual(mock_call.call_count, 2)
+        first_kwargs = mock_call.call_args_list[0].kwargs
+        second_kwargs = mock_call.call_args_list[1].kwargs
+        self.assertEqual((first_kwargs["temperature"], first_kwargs["frequency_penalty"], first_kwargs["presence_penalty"]), (1.0, 0.45, 0.6))
+        self.assertEqual((second_kwargs["temperature"], second_kwargs["frequency_penalty"], second_kwargs["presence_penalty"]), (1.08, 0.65, 0.75))
+        self.assertEqual(res["reply"], "*I catch your wrist gently and pull you onto the couch.* Right here with me.")
+
+    def test_generator_passes_last_assistant_message_to_tone_classifier(self):
+        history = [
+            {"role": "user", "content": "Hey"},
+            {"role": "assistant", "content": "*I smirk softly.* Somebody sounds bold tonight."},
+        ]
+        with (
+            patch("response_generator.generator.retrieve_context_for_user", return_value=""),
+            patch("response_generator.generator.classify_tone_with_bedrock", return_value="default") as mock_tone,
+            patch("response_generator.generator.call_llm", return_value=("*I laugh quietly.* Try me.", "test-model")),
+        ):
+            res = generate_companion_reply(
+                message="Uhhhhuh...taking care of wife",
+                namespace="usr_1_persona_2",
+                persona_name="Taehyung",
+                conversation_history=history,
+                story_tone="default",
+                persist_exchange_to_memory=False,
+            )
+
+        self.assertTrue(res["success"])
+        mock_tone.assert_called_once_with(
+            user_message="Uhhhhuh...taking care of wife",
+            current_tone="default",
+            last_assistant_message="*I smirk softly.* Somebody sounds bold tonight.",
+        )
+
+    def test_scrub_rejected_variants_handles_pending_and_block_boundaries(self):
+        scrubbed = _scrub_rejected_variants_from_memory(
+            "Valid memory block about espresso.\n\nThis exact rejected line should disappear cleanly.\n\nAnother valid block.",
+            ["This exact rejected line should disappear cleanly."],
+        )
+        self.assertEqual(scrubbed, "Valid memory block about espresso.\n\nAnother valid block.")
+
+    def test_bedrock_failover_bumps_top_p_for_high_penalties(self):
+        bedrock_response = {
+            "output": {"message": {"content": [{"text": "Diversified reply."}]}},
+            "usage": {"inputTokens": 20, "outputTokens": 5},
+            "ResponseMetadata": {"HTTPStatusCode": 200},
+        }
+        bedrock_client = MagicMock()
+        bedrock_client.converse.return_value = bedrock_response
+
+        with (
+            override_settings(
+                RESPONSE_LLM_PROVIDER="bedrock",
+                BEDROCK_MODEL_ID="qwen.qwen3-32b-v1:0",
+            ),
+            patch("response_generator.llm_client.boto3.client", return_value=bedrock_client),
+            patch("response_generator.llm_client.record_llm_request"),
+        ):
+            call_llm(
+                messages=[{"role": "user", "content": "Hi"}],
+                temperature=1.0,
+                frequency_penalty=0.45,
+                presence_penalty=0.6,
+            )
+            call_llm(
+                messages=[{"role": "user", "content": "Hi"}],
+                temperature=0.88,
+                frequency_penalty=0.25,
+                presence_penalty=0.25,
+            )
+
+        high_pen_cfg = bedrock_client.converse.call_args_list[0].kwargs["inferenceConfig"]
+        low_pen_cfg = bedrock_client.converse.call_args_list[1].kwargs["inferenceConfig"]
+        self.assertEqual(high_pen_cfg["topP"], 0.95)
+        self.assertEqual(low_pen_cfg["topP"], 0.9)
+
+    def test_autonomous_streak_counts_trailing_assistant_turns_and_rotates_prompt(self):
+        history_3 = [
+            {"role": "user", "content": "Start"},
+            {"role": "assistant", "content": "Beat 1"},
+            {"role": "assistant", "content": "Beat 2"},
+            {"role": "assistant", "content": "Beat 3"},
+        ]
+        with (
+            patch("response_generator.generator.retrieve_context_for_user", return_value=""),
+            patch("response_generator.generator.call_llm", return_value=("*I pull you onto the terrace.*", "test-model")) as mock_call,
+        ):
+            res = generate_companion_reply(
+                message="",
+                namespace="usr_1_persona_2",
+                persona_name="Taehyung",
+                conversation_history=history_3,
+                is_autonomous_continue=True,
+                story_tone="mature",
+                persist_exchange_to_memory=False,
+            )
+
+        self.assertTrue(res["success"])
+        system_sent = mock_call.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("move to a fresh spot in the setting", system_sent)

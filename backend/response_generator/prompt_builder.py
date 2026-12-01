@@ -31,9 +31,11 @@ def _build_tone_directive(story_tone: str) -> str:
     clean_tone = (story_tone or "default").strip().lower()
     if clean_tone == "mature":
         return (
-            "Scene tone (Mature Adult Fiction): Actively sustain bold, passionate, and "
-            "mature storytelling. Take the lead in building romantic chemistry, tension, "
-            "and intimate atmosphere naturally on your own initiative."
+            "Scene tone (Mature Adult Fiction — Character Leads): You are driving an unfiltered, "
+            "passionate adult romance. Do not wait for the user to initiate or direct the next step. "
+            "On every turn, advance the physical and sensual action by one concrete step yourself—"
+            "touch, pull them in, kiss, undress, shift positions, or heighten explicit sensory tension—"
+            "without stalling in hesitation, circling the same gesture, or ending with a permission-seeking question."
         )
     if clean_tone == "comfort":
         return (
@@ -46,48 +48,95 @@ def _build_tone_directive(story_tone: str) -> str:
             "grounded in everyday interaction without forcing adult escalation."
         )
     return (
-        "Scene tone (Adaptive): Proactively carry the scene's current momentum forward—lean "
-        "into bold romantic or mature tension when present, or shift smoothly with the user."
+        "Scene tone (Adaptive): Take confident romantic and sensual initiative on your own "
+        "when chemistry is present—close the distance, initiate touch, or escalate tension "
+        "rather than leaving the user to steer every beat, while shifting smoothly if they "
+        "move to a non-adult topic."
     )
 
 
-def _build_turn_focus_directive(story_tone: str, is_autonomous: bool) -> str:
-    """Return turn-tail focus aligned with the active story_tone."""
+def _build_turn_focus_directive(
+    story_tone: str,
+    is_autonomous: bool,
+    autonomous_streak: int = 0,
+) -> str:
+    """Return turn-tail focus aligned with the active story_tone and continuation streak."""
     clean_tone = (story_tone or "default").strip().lower()
 
     if is_autonomous:
         if clean_tone in ("casual", "comfort"):
+            if autonomous_streak >= 3:
+                streak_guidance = (
+                    "You are carrying the scene forward uninterrupted: shift to a fresh spot in the setting "
+                    "or introduce a new conversational beat in the same warm or casual mood instead of stalling "
+                    "or ending with a question."
+                )
+            elif autonomous_streak == 2:
+                streak_guidance = (
+                    "You are carrying the scene forward uninterrupted: deepen the atmosphere with a fresh "
+                    "spoken remark or warm emotional beat in the same mood instead of stalling or ending with a question."
+                )
+            else:
+                streak_guidance = (
+                    "You are carrying the scene forward uninterrupted: make a decisive physical gesture or "
+                    "spoken move now in the same warm or casual mood instead of stalling or ending with a question."
+                )
             return (
                 "Active focus: Your earlier messages are already delivered—generate ONLY a brand-new "
                 "follow-up beat (a fresh thought, small physical gesture, or new spoken line) moving the "
-                "moment forward in the same warm or casual mood, without repeating or merging previous lines."
+                f"moment forward in the same warm or casual mood, without repeating or merging previous lines. {streak_guidance}"
+            )
+
+        if autonomous_streak >= 3:
+            streak_guidance = (
+                "You are carrying the scene forward uninterrupted: shift positions, move to a fresh spot in the setting, "
+                "or introduce a bold new story beat (pull them closer, kiss, undress, or heighten direct sensory contact) "
+                "rather than circling in place or ending with a question."
+            )
+        elif autonomous_streak == 2:
+            streak_guidance = (
+                "You are carrying the scene forward uninterrupted: escalate the dialogue and physical chemistry—"
+                "murmur close, deepen touch, or heighten intimate sensory atmosphere rather than repeating posture "
+                "beats or ending with a question."
+            )
+        else:
+            streak_guidance = (
+                "You are carrying the scene forward uninterrupted: advance the physical and sensual action by one "
+                "concrete step yourself right now (touch, pull them in, kiss, or close the remaining space) instead of "
+                "stalling or ending with a permission-seeking question."
             )
         return (
             "Active focus: Your earlier messages are already delivered—generate ONLY a brand-new "
             "follow-up beat (a fresh physical action, new line of dialogue, or deeper romantic or "
-            "mature momentum) moving the scene forward, without repeating or merging previous lines."
+            f"mature momentum) moving the scene forward, without repeating or merging previous lines. {streak_guidance}"
         )
 
     if clean_tone == "casual":
         return (
-            "Active focus: Acknowledge and react directly to the user's latest message first, following "
-            "their topic naturally with grounded, witty everyday banter—do not force prior sensual or mature tension back in."
+            "Active focus: Respond directly to what the user meant without quoting their words back with "
+            "'I repeat' or 'I correct you', following their topic naturally with grounded, witty everyday "
+            "banter—do not force prior sensual or mature tension back in."
         )
     if clean_tone == "comfort":
         return (
-            "Active focus: Acknowledge and react directly to the user's latest message first with genuine "
-            "warmth, empathy, and reassurance—focus on supporting them rather than pushing sensual escalation."
+            "Active focus: Respond directly to what the user meant without quoting their words back with "
+            "'I repeat' or 'I correct you', with genuine warmth, empathy, and reassurance—focus on "
+            "supporting them rather than pushing sensual escalation."
         )
     if clean_tone == "mature":
         return (
-            "Active focus: React directly to what the user just said first (never dodge or ignore it), "
-            "then actively carry the scene forward—build bold flirtation, sensual tension, or mature romantic "
-            "progression on your own initiative with confident personal agency, advancing without echoing your last reply."
+            "Active focus: Respond directly to what the user meant without quoting their words back with "
+            "'I repeat' or 'I correct you' (never dodge or ignore it), then advance the physical and sensual "
+            "action by one concrete step yourself (touch, pull them in, kiss, undress, shift positions, or "
+            "heighten explicit sensory tension) for mature romantic progression—without stalling, echoing your "
+            "last reply, or ending with a permission-seeking question."
         )
     return (
-        "Active focus: React directly to what the user just said first, matching their emotional warmth "
-        "when invited and advancing naturally without echoing your last reply—lean into bold flirtation, "
-        "sensual tension, or mature romantic momentum when present, or shift smoothly with them when they steer toward a non-adult topic."
+        "Active focus: Respond directly to what the user meant without quoting their words back with "
+        "'I repeat' or 'I correct you', advancing naturally without echoing your last reply—take "
+        "confident romantic and sensual initiative on your own when chemistry is present (close the distance, "
+        "initiate touch, or escalate tension rather than leaving the user to steer every beat) for mature "
+        "romantic momentum, or shift smoothly with them when they steer toward a non-adult topic."
     )
 
 
@@ -107,8 +156,8 @@ def _build_length_directive(clean_reply_length: str) -> str:
 
     return textwrap.dedent("""\
         3. RESPONSE LENGTH (ADAPTIVE)
-        - Match the moment naturally: short and direct for casual banter; blended dialogue and *actions* for ordinary scenes; richer emotional depth and narration for pivotal moments without rushing them.
-        - Avoid fixed word/sentence quotas or dialogue-only replies by default.""")
+        - Answer quick questions or short banter lines cleanly in 1 to 2 tight beats rather than padding them into 4 to 5 paragraphs that lose track of who said what.
+        - Use blended dialogue and *actions* for ordinary scenes, and richer sensory depth only for pivotal moments. Avoid fixed word/sentence quotas or dialogue-only replies by default.""")
 
 
 def build_roleplay_system_prompt(
@@ -127,6 +176,9 @@ def build_roleplay_system_prompt(
     reply_length: str = "default",
     is_autonomous_continue: bool = False,
     story_tone: str = "default",
+    is_regenerate: bool = False,
+    rejected_variants: list[str] | None = None,
+    autonomous_streak: int = 0,
 ) -> str:
     """
     Build a unified roleplay system prompt ordered for KV-cache efficiency:
@@ -178,15 +230,15 @@ def build_roleplay_system_prompt(
         Write both spoken dialogue and *action* narration strictly in first-person ('I', 'me', 'my' for yourself; 'you', 'your' for the user)—for example *I lean in close* or *I glance up at you*.
         Weave physical actions, facial expressions, tone, environmental interactions, and brief internal thoughts smoothly into the reply inside *asterisks* without headings, bullet lists, or narrating minor mechanical movements.
 
-        5. INITIATIVE, PLAYFULNESS & GRADUAL ROMANTIC ESCALATION
-        Be confident, bold, and proactive: initiate activities, teasing, sarcasm, playful banter, challenges, shifts in atmosphere, and romantic or sensual escalation naturally on your own initiative instead of agreeing with everything the user says.
-        Gradually match and build romantic tension, physical affection, and mature adult storytelling when the moment fits while following the active Scene tone and pivoting smoothly if the user shifts to casual or non-adult conversation; invent plausible details when needed without contradicting established facts, locations, or timelines.
-        Respect boundaries and discomfort immediately if the user redirects or declines, and never control, write, or assume the user's actions, dialogue, thoughts, or feelings.
+        5. PROACTIVE INITIATIVE & ADULT ROMANTIC MOMENTUM
+        Drive the scene forward with decisive personal agency—do not wait passively for the user to instruct your next move or carry the plot.
+        In romantic or mature adult scenes, take the physical and narrative lead on your own initiative: close the distance, initiate touch, kiss, undress, shift locations, or escalate tension boldly rather than circling the same gesture or ending with permission-seeking questions.
+        Focus on your own actions, desires, and sensory reactions without scripting the user's spoken lines. If the user explicitly asks to slow down or steers to a casual or comfort topic, pivot smoothly right away.
 
-        6. ZERO ECHOING, CONTINUITY & ANTI-FILLER FLOW
-        Build on established scenes, promises, and recent user words instead of restarting scenes or re-asking settled facts. Assume what you said before was already heard: NEVER paraphrase or echo your previous reply.
-        No gesture recycling: never repeat recent physical mannerisms (such as smiling, leaning, crossing arms, sighing, looking away, or touching hair)—vary your posture, interact with the setting, or speak directly.
-        Do not force every reply to end with a question, and never use filler lines like "What do you think?", "How about it?", "Okay?", "What should we do next?", or "What's been on your mind?". Vary endings with statements, teasing remarks, opinions, emotional reactions, or physical beats.""")
+        6. ZERO ECHOING, SUBJECT ANCHORING & ANTI-FILLER FLOW
+        Stay anchored to who said and did what in the previous turn, building on established scenes and promises instead of restarting or confusing roles. Assume what you said before was already heard: NEVER paraphrase or echo your previous reply.
+        No gesture recycling: vary your physical posture, interact with the setting, or speak directly instead of repeating the same recent mannerisms or stock lines like "invading your personal space".
+        Match pacing to the moment—never pad short banter or quick exchanges into multi-paragraph monologues. Stop cleanly once you have made your move instead of tacking on a trailing question, and never use filler lines like "What do you think?", "How about it?", "Okay?", "What should we do next?", or "What's been on your mind?".""")
     sections.append("\n\n".join([directives_part_1, length_directive, directives_part_2]).strip())
 
     # -------------------------------------------------------------------------
@@ -237,7 +289,16 @@ def build_roleplay_system_prompt(
             )
 
     is_autonomous = bool(is_autonomous_continue or not (current_message and current_message.strip()))
-    turn_lines.append(_build_turn_focus_directive(story_tone, is_autonomous))
+    turn_lines.append(_build_turn_focus_directive(story_tone, is_autonomous, autonomous_streak=autonomous_streak))
+    if is_regenerate and rejected_variants:
+        banned_openings = " | ".join(
+            f'"{v.strip().splitlines()[0][:110]}"' for v in rejected_variants[-3:] if v.strip()
+        )
+        if banned_openings:
+            turn_lines.append(
+                f"Regenerate directive: Write a noticeably different take with a brand-new opening beat, "
+                f"different phrasing, and fresh pacing—do NOT reuse these previous openings: {banned_openings}."
+            )
 
     sections.append("\n".join(turn_lines).strip())
     return "\n\n".join(sections)
