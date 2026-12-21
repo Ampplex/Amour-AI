@@ -1579,15 +1579,24 @@ class PersonaTagListView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        from django.db.models import Count, Q
+        from django.db.models import Case, Count, IntegerField, Q, Value, When
         from .models import Tag
 
+        pinned_order = Case(
+            When(slug="romance", then=Value(0)),
+            When(slug="boyfriend", then=Value(1)),
+            default=Value(2),
+            output_field=IntegerField(),
+        )
         scope = (request.query_params.get("scope") or "public").strip().lower()
         if scope == "all":
             tags = (
                 Tag.objects.filter(is_active=True)
-                .annotate(count=Count("tagged_personas__persona", distinct=True))
-                .order_by("-count", "label")
+                .annotate(
+                    count=Count("tagged_personas__persona", distinct=True),
+                    sort_priority=pinned_order,
+                )
+                .order_by("sort_priority", "-count", "label")
             )
         else:
             tags = (
@@ -1597,10 +1606,11 @@ class PersonaTagListView(APIView):
                         "tagged_personas__persona",
                         filter=Q(tagged_personas__persona__visibility="public"),
                         distinct=True,
-                    )
+                    ),
+                    sort_priority=pinned_order,
                 )
                 .filter(count__gt=0)
-                .order_by("-count", "label")
+                .order_by("sort_priority", "-count", "label")
             )
         return Response(
             {

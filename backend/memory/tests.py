@@ -951,6 +951,19 @@ class PersonaTaggingTests(TestCase):
         self.assertEqual(empty_res.status_code, 200)
         self.assertEqual(len(empty_res.json()["results"]), 0)
 
+        # Pinned tags ('romance', 'boyfriend') appear first even with fewer personas than other tags
+        pub_p2 = Persona.objects.create(
+            creator=self.user,
+            name="Dante",
+            visibility="public",
+            is_community=True,
+        )
+        PersonaTag.objects.create(persona=pub_p2, tag=mafia, source="auto", is_primary=True)
+        PersonaTag.objects.create(persona=pub_p, tag=Tag.objects.get(slug="boyfriend"), source="auto")
+        PersonaTag.objects.create(persona=pub_p, tag=Tag.objects.get(slug="romance"), source="auto")
+        ordered_slugs = [t["slug"] for t in self.client.get("/api/memory/tags/").json()["results"]]
+        self.assertEqual(ordered_slugs, ["romance", "boyfriend", "mafia"])
+
     @patch("memory.tag_service.assign_tags_to_persona")
     def test_persona_create_and_edit_invoke_auto_tagging_safely(self, mock_assign):
         res = self.client.post(
