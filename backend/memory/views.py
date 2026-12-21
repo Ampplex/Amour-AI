@@ -21,6 +21,7 @@ from .reeve_service import (
 )
 from response_generator import (
     generate_companion_reply,
+    classify_initial_conflict_stage_with_bedrock,
     strip_emojis,
 )
 
@@ -174,6 +175,7 @@ class ChatMemoryView(APIView):
             persona_identifier=persona_id,
         ).first()
         current_conflict_stage = rel_state.conflict_stage if rel_state else 0
+        started_in_conflict = bool(getattr(rel_state, "started_in_conflict", False)) if rel_state else False
         current_story_tone = (getattr(rel_state, "story_tone", "default") if rel_state else "default") or "default"
 
         return Response(
@@ -185,6 +187,7 @@ class ChatMemoryView(APIView):
                 "has_more": end < total_count,
                 "conflict_stage": current_conflict_stage,
                 "conflict_level": current_conflict_stage,
+                "started_in_conflict": started_in_conflict,
                 "story_tone": current_story_tone,
             },
             status=status.HTTP_200_OK,
@@ -446,16 +449,9 @@ class ChatMemoryView(APIView):
             except Exception:
                 pass
 
-        # Fetch relationship conflict state from database for this specific user & persona
-        from .models import PersonaRelationshipState, UserPersonaCustomization
-        rel_state, _ = PersonaRelationshipState.objects.get_or_create(
-            user_identifier=str(user_id),
-            persona_identifier=str(persona_id),
-        )
-        current_conflict_stage = rel_state.conflict_stage
-        current_story_tone = getattr(rel_state, "story_tone", "default") or "default"
-
         # Override persona personality & greeting with per-user customization if one exists
+        from .models import Persona, PersonaRelationshipState, UserPersonaCustomization
+        user_custom = None
         try:
             user_custom = UserPersonaCustomization.objects.filter(
                 user_identifier=str(user_id),
@@ -472,6 +468,50 @@ class ChatMemoryView(APIView):
                     persona_tagline = user_custom.custom_tagline
         except Exception as exc:
             logger.warning("Error checking user persona customization: %s", exc)
+
+        # Fetch or initialize relationship conflict state for this specific user & persona
+        rel_state, rel_created = PersonaRelationshipState.objects.get_or_create(
+            user_identifier=str(user_id),
+            persona_identifier=str(persona_id),
+        )
+        if rel_created:
+            initial_stage = 0
+            has_custom_backstory = bool(
+                user_custom and (user_custom.custom_memory_prompt or user_custom.custom_greeting)
+            )
+            if has_custom_backstory:
+                detected_stage = classify_initial_conflict_stage_with_bedrock(
+                    memory_prompt=memory_prompt,
+                    greeting=greeting,
+                    persona_tagline=persona_tagline,
+                )
+                if detected_stage in (0, 2):
+                    initial_stage = detected_stage
+            elif persona_obj is not None:
+                if persona_obj.initial_conflict_stage is None:
+                    detected_stage = classify_initial_conflict_stage_with_bedrock(
+                        memory_prompt=persona_obj.memory_prompt,
+                        greeting=persona_obj.greeting,
+                        persona_tagline=persona_obj.tagline,
+                    )
+                    if detected_stage in (0, 2):
+                        Persona.objects.filter(
+                            id=persona_obj.id,
+                            initial_conflict_stage__isnull=True,
+                        ).update(initial_conflict_stage=detected_stage)
+                        persona_obj.initial_conflict_stage = detected_stage
+                        initial_stage = detected_stage
+                else:
+                    initial_stage = int(persona_obj.initial_conflict_stage)
+
+            if initial_stage > 0:
+                rel_state.conflict_stage = initial_stage
+                rel_state.started_in_conflict = True
+                rel_state.save(update_fields=["conflict_stage", "started_in_conflict", "updated_at"])
+
+        current_conflict_stage = rel_state.conflict_stage
+        started_in_conflict = bool(getattr(rel_state, "started_in_conflict", False))
+        current_story_tone = getattr(rel_state, "story_tone", "default") or "default"
 
         # Fetch up to 10 recent messages from PostgreSQL for immediate conversational continuity.
         exclude_turn_ids = []
@@ -609,6 +649,7 @@ class ChatMemoryView(APIView):
                 user_name=user_name,
                 conversation_history=conversation_history,
                 current_conflict_stage=current_conflict_stage,
+                started_in_conflict=started_in_conflict,
                 user_key=user_key,
                 persist_exchange_to_memory=False,
                 reply_length=reply_length,
@@ -797,6 +838,7 @@ class ChatMemoryView(APIView):
                     "active_variant_index": active_variant_idx,
                     "conflict_stage": new_conflict_stage,
                     "conflict_level": new_conflict_stage,
+                    "started_in_conflict": started_in_conflict,
                     "story_tone": resulting_story_tone,
                     "context": result.get("context", ""),
                     "namespace": namespace,
@@ -1766,14 +1808,29 @@ class PersonaDetailView(APIView):
             raw_image_url = str(patch_data.get("image_url") or "")
             if raw_image_url.startswith("file://") or raw_image_url.startswith("content://"):
                 patch_data.pop("image_url", None)
+            prev_memory_prompt = persona.memory_prompt
+            prev_greeting = persona.greeting
+            explicit_initial_stage = "initial_conflict_stage" in patch_data
             serializer = PersonaSerializer(persona, data=patch_data, partial=True)
             if serializer.is_valid():
                 updated_persona = serializer.save()
+                update_extra_fields = []
                 if updated_persona.creator and updated_persona.creator.username:
                     canonical_handle = f"@{updated_persona.creator.username}"
                     if updated_persona.publisher_handle != canonical_handle:
                         updated_persona.publisher_handle = canonical_handle
-                        updated_persona.save(update_fields=["publisher_handle"])
+                        update_extra_fields.append("publisher_handle")
+                if (
+                    not explicit_initial_stage
+                    and (
+                        updated_persona.memory_prompt != prev_memory_prompt
+                        or updated_persona.greeting != prev_greeting
+                    )
+                ):
+                    updated_persona.initial_conflict_stage = None
+                    update_extra_fields.append("initial_conflict_stage")
+                if update_extra_fields:
+                    updated_persona.save(update_fields=update_extra_fields)
 
                 memory_prompt = request.data.get("memory_prompt")
                 greeting = request.data.get("greeting")
@@ -1859,14 +1916,29 @@ class PersonaDetailView(APIView):
         raw_image_url = str(patch_data.get("image_url") or "")
         if raw_image_url.startswith("file://") or raw_image_url.startswith("content://"):
             patch_data.pop("image_url", None)
+        prev_memory_prompt = persona.memory_prompt
+        prev_greeting = persona.greeting
+        explicit_initial_stage = "initial_conflict_stage" in patch_data
         serializer = PersonaSerializer(persona, data=patch_data, partial=True)
         if serializer.is_valid():
             updated_persona = serializer.save()
+            update_extra_fields = []
             if updated_persona.creator and updated_persona.creator.username:
                 canonical_handle = f"@{updated_persona.creator.username}"
                 if updated_persona.publisher_handle != canonical_handle:
                     updated_persona.publisher_handle = canonical_handle
-                    updated_persona.save(update_fields=["publisher_handle"])
+                    update_extra_fields.append("publisher_handle")
+            if (
+                not explicit_initial_stage
+                and (
+                    updated_persona.memory_prompt != prev_memory_prompt
+                    or updated_persona.greeting != prev_greeting
+                )
+            ):
+                updated_persona.initial_conflict_stage = None
+                update_extra_fields.append("initial_conflict_stage")
+            if update_extra_fields:
+                updated_persona.save(update_fields=update_extra_fields)
 
             memory_prompt = request.data.get("memory_prompt")
             greeting = request.data.get("greeting")

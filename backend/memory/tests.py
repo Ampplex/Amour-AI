@@ -467,3 +467,200 @@ class PublisherHandlePrivacyTests(TestCase):
         self.assertEqual(bad_res.status_code, 200)
         persona.refresh_from_db()
         self.assertEqual(persona.image_url, new_url)
+
+
+class ConflictInitializationLifecycleTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user(
+            email="conflict.tester@example.com",
+            name="Mina",
+            password="testpassword123",
+        )
+        self.other_user = User.objects.create_user(
+            email="conflict.other@example.com",
+            name="Sora",
+            password="testpassword123",
+        )
+
+    @patch("memory.views.store_memory_for_user")
+    @patch("memory.views.generate_companion_reply")
+    @patch("memory.views.classify_initial_conflict_stage_with_bedrock", return_value=2)
+    def test_initial_conflict_stage_cached_once_on_persona_and_reused_for_new_chats(
+        self,
+        mock_classify_initial,
+        mock_generate,
+        _mock_store,
+    ):
+        from memory.models import Persona
+        persona = Persona.objects.create(
+            creator=self.user,
+            name="Jihoon",
+            tagline="Divorced ex-husband",
+            memory_prompt="Freshly divorced, cold and resentful.",
+            greeting="I set your box of keys by the door.",
+            visibility="public",
+            is_community=True,
+        )
+        self.assertIsNone(persona.initial_conflict_stage)
+
+        mock_generate.return_value = {
+            "success": True,
+            "reply": "Take the keys and go.",
+            "conflict_stage": 2,
+            "story_tone": "default",
+            "context": "",
+            "model": "test-model",
+        }
+
+        res1 = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps({
+                "message": "Hi, I came for my things.",
+                "user_id": str(self.user.id),
+                "persona_id": str(persona.id),
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res1.status_code, 200)
+        self.assertEqual(res1.json()["conflict_stage"], 2)
+        self.assertTrue(res1.json()["started_in_conflict"])
+        mock_classify_initial.assert_called_once()
+
+        persona.refresh_from_db()
+        self.assertEqual(persona.initial_conflict_stage, 2)
+        rel1 = PersonaRelationshipState.objects.get(
+            user_identifier=str(self.user.id),
+            persona_identifier=str(persona.id),
+        )
+        self.assertEqual(rel1.conflict_stage, 2)
+        self.assertTrue(rel1.started_in_conflict)
+        self.assertEqual(mock_generate.call_args_list[0].kwargs["current_conflict_stage"], 2)
+        self.assertTrue(mock_generate.call_args_list[0].kwargs["started_in_conflict"])
+
+        # Second user opening a fresh chat reuses cached Persona.initial_conflict_stage without calling Bedrock
+        res2 = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps({
+                "message": "Hey.",
+                "user_id": str(self.other_user.id),
+                "persona_id": str(persona.id),
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res2.status_code, 200)
+        self.assertEqual(mock_classify_initial.call_count, 1)
+        rel2 = PersonaRelationshipState.objects.get(
+            user_identifier=str(self.other_user.id),
+            persona_identifier=str(persona.id),
+        )
+        self.assertEqual(rel2.conflict_stage, 2)
+        self.assertTrue(rel2.started_in_conflict)
+
+    @patch("memory.views.store_memory_for_user")
+    def test_editing_memory_prompt_or_greeting_resets_initial_conflict_stage_unless_explicit(
+        self,
+        _mock_store,
+    ):
+        from memory.models import Persona
+        persona = Persona.objects.create(
+            creator=self.user,
+            name="Hana",
+            memory_prompt="Devoted partner.",
+            greeting="I hug you tight.",
+            initial_conflict_stage=0,
+            visibility="private",
+        )
+
+        # Updating unrelated field (tagline) preserves initial_conflict_stage
+        res_tagline = self.client.patch(
+            f"/api/memory/personas/{persona.id}/",
+            data=json.dumps({"user_id": str(self.user.id), "tagline": "Updated tagline"}),
+            content_type="application/json",
+        )
+        self.assertEqual(res_tagline.status_code, 200)
+        persona.refresh_from_db()
+        self.assertEqual(persona.initial_conflict_stage, 0)
+
+        # Updating memory_prompt without initial_conflict_stage resets it to None
+        res_mem = self.client.patch(
+            f"/api/memory/personas/{persona.id}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "memory_prompt": "Now estranged after a bitter breakup.",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res_mem.status_code, 200)
+        persona.refresh_from_db()
+        self.assertIsNone(persona.initial_conflict_stage)
+
+        # Updating greeting with explicit initial_conflict_stage preserves the explicit value
+        res_explicit = self.client.patch(
+            f"/api/memory/personas/{persona.id}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "greeting": "Don't look at me.",
+                "initial_conflict_stage": 2,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res_explicit.status_code, 200)
+        persona.refresh_from_db()
+        self.assertEqual(persona.initial_conflict_stage, 2)
+
+        # Updating public persona greeting without initial_conflict_stage resets to None
+        persona.visibility = "public"
+        persona.is_community = True
+        persona.save(update_fields=["visibility", "is_community"])
+        res_public = self.client.patch(
+            f"/api/memory/personas/{persona.id}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "is_public_edit": True,
+                "greeting": "We haven't spoken since the divorce.",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res_public.status_code, 200)
+        persona.refresh_from_db()
+        self.assertIsNone(persona.initial_conflict_stage)
+
+    @patch("memory.views.store_memory_for_user")
+    @patch("memory.views.generate_companion_reply")
+    @patch("memory.views.classify_initial_conflict_stage_with_bedrock", return_value=None)
+    def test_transient_classifier_failure_does_not_cache_zero_on_persona(
+        self,
+        mock_classify_initial,
+        mock_generate,
+        _mock_store,
+    ):
+        from memory.models import Persona
+        persona = Persona.objects.create(
+            creator=self.user,
+            name="Doyun",
+            memory_prompt="Bitter rival.",
+            greeting="Stay out of my way.",
+        )
+        mock_generate.return_value = {
+            "success": True,
+            "reply": "Hmph.",
+            "conflict_stage": 0,
+            "story_tone": "default",
+            "context": "",
+            "model": "test-model",
+        }
+
+        res = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps({
+                "message": "Hey",
+                "user_id": str(self.user.id),
+                "persona_id": str(persona.id),
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        mock_classify_initial.assert_called_once()
+        persona.refresh_from_db()
+        self.assertIsNone(persona.initial_conflict_stage)

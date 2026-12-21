@@ -21,6 +21,8 @@ from .sanitizer import (
 )
 from .tone_tracker import (
     classify_tone_with_bedrock,
+    classify_tone_and_conflict_with_bedrock,
+    classify_initial_conflict_stage_with_bedrock,
     VALID_TONES,
 )
 
@@ -34,5 +36,7 @@ __all__ = [
     "strip_emojis",
     "clean_user_name_vocatives",
     "classify_tone_with_bedrock",
+    "classify_tone_and_conflict_with_bedrock",
+    "classify_initial_conflict_stage_with_bedrock",
     "VALID_TONES",
 ]

@@ -14,6 +14,8 @@ logger = logging.getLogger("amour.tone_tracker")
 
 VALID_TONES = {"default", "casual", "comfort", "mature"}
 _TONE_OUTPUT_PATTERN = re.compile(r"\b(default|casual|comfort|mature)\b", re.IGNORECASE)
+_CONFLICT_SHIFT_PATTERN = re.compile(r"\b(hold|soften|escalate)\b", re.IGNORECASE)
+_INITIAL_STAGE_PATTERN = re.compile(r"\b([02])\b")
 _REFUSAL_PATTERN = re.compile(
     r"\b(cannot|can't|unable to|apologize|sorry|as an ai|refuse|inappropriate|policy)\b",
     re.IGNORECASE,
@@ -182,3 +184,160 @@ def classify_tone_with_bedrock(
         logger.warning("Bedrock tone classification failed, falling back to current tone: %s", exc)
 
     return clean_current
+
+
+def classify_initial_conflict_stage_with_bedrock(
+    memory_prompt: str,
+    greeting: str = "",
+    persona_tagline: str = "",
+    classify_fn=None,
+) -> int | None:
+    """
+    One-time Bedrock classifier to detect whether a persona starts in estrangement/conflict (2)
+    or a normal romantic/default dynamic (0).
+    Returns None on transient failure or unparseable output so callers avoid permanently caching a guess.
+    """
+    clean_memory = (memory_prompt or "").strip()
+    clean_greeting = (greeting or "").strip()
+    clean_tagline = (persona_tagline or "").strip()
+    if not clean_memory and not clean_greeting and not clean_tagline:
+        return 0
+
+    if classify_fn is None:
+        classify_fn = _call_bedrock_converse
+
+    parts = []
+    if clean_tagline:
+        parts.append(f"Tagline: {clean_tagline}")
+    if clean_memory:
+        parts.append(f"Backstory: {clean_memory[:1800]}")
+    if clean_greeting:
+        parts.append(f"Opening scene: {clean_greeting[:1000]}")
+    parts.append("Initial conflict stage (0 or 2):")
+
+    prompt = [
+        {
+            "role": "system",
+            "content": (
+                "You classify whether an AI companion roleplay persona starts in active conflict/estrangement with the user.\n"
+                "Output ONLY a single digit: 0 or 2.\n"
+                "- 2: The backstory or opening scene explicitly starts with divorce, estrangement, separation, betrayal, "
+                "deep resentment, bitter rivalry, hostility, or unresolved conflict toward the user.\n"
+                "- 0: Romantic, affectionate, devoted, flirty, shy, playful, friendly, neutral, or sparse/ambiguous backstories.\n"
+                "Reply with ONLY '0' or '2'."
+            ),
+        },
+        {
+            "role": "user",
+            "content": "\n".join(parts),
+        },
+    ]
+
+    try:
+        raw = classify_fn(prompt, max_tokens=6, temperature=0.0) or ""
+        cleaned = raw.strip()
+        if not cleaned or _REFUSAL_PATTERN.search(cleaned):
+            logger.warning("Initial conflict classifier returned refused/empty output (%r).", raw[:120])
+            return None
+        match = _INITIAL_STAGE_PATTERN.search(cleaned)
+        if match:
+            return int(match.group(1))
+        logger.warning("Initial conflict classifier returned unparseable output (%r).", raw[:120])
+    except Exception as exc:
+        logger.warning("Bedrock initial conflict classification failed: %s", exc)
+    return None
+
+
+def classify_tone_and_conflict_with_bedrock(
+    user_message: str,
+    current_tone: str = "default",
+    current_conflict_stage: int = 0,
+    last_assistant_message: str = "",
+    classify_fn=None,
+) -> tuple[str, int]:
+    """
+    Classify tone and (only when conflict_stage > 0) update conflict tension in a single Bedrock call.
+    When conflict_stage == 0, delegates straight to classify_tone_with_bedrock with zero behavior change.
+    """
+    stage = max(0, min(2, int(current_conflict_stage or 0)))
+
+    if stage == 0:
+        tone = classify_tone_with_bedrock(
+            user_message=user_message,
+            current_tone=current_tone,
+            last_assistant_message=last_assistant_message,
+            classify_fn=classify_fn,
+        )
+        return tone, 0
+
+    clean_current = (current_tone or "default").strip().lower()
+    if clean_current not in VALID_TONES:
+        clean_current = "default"
+    if not user_message or not isinstance(user_message, str) or not user_message.strip():
+        return clean_current, stage
+
+    if classify_fn is None:
+        classify_fn = _call_bedrock_converse
+
+    clean_prev = (
+        last_assistant_message.strip()[-350:]
+        if isinstance(last_assistant_message, str) and last_assistant_message.strip()
+        else ""
+    )
+    stage_label = "2 (estranged/cold)" if stage == 2 else "1 (guarded/softening)"
+
+    user_lines = [
+        f"Current tone: {clean_current}",
+        f"Current conflict stage: {stage_label}",
+    ]
+    if clean_prev:
+        user_lines.append(f"Previous assistant message: {clean_prev}")
+    user_lines.append(f"User message: {user_message.strip()}")
+    user_lines.append("Output (TONE SHIFT):")
+
+    prompt = [
+        {
+            "role": "system",
+            "content": (
+                "You are a story tone and relationship-tension classifier for an AI roleplay.\n"
+                "Output EXACTLY two words: <tone> <shift>\n"
+                "Allowed tones: default, casual, comfort, mature.\n"
+                "Allowed shifts:\n"
+                "- soften: User shows genuine vulnerability, sincere apology, emotional warmth, or persistent romantic sincerity that realistically eases tension.\n"
+                "- escalate: User insults, blames, pushes away, or reignites the fight.\n"
+                "- hold: Neutral talk, mild teasing, surface banter, or abrupt physical advances that haven't resolved the tension yet.\n"
+                "Rules:\n"
+                "1. Arguments or emotional confrontation during conflict belong in 'default', NOT 'comfort' (use 'comfort' only if the user is genuinely grieving/breaking down and seeking soothing).\n"
+                "2. Reply with ONLY two words, e.g. 'default soften' or 'default hold'."
+            ),
+        },
+        {"role": "user", "content": "\n".join(user_lines)},
+    ]
+
+    detected_tone = clean_current
+    next_stage = stage
+    try:
+        raw = classify_fn(prompt, max_tokens=12, temperature=0.1) or ""
+        parsed_tone = _extract_tone_label(raw)
+        if parsed_tone in VALID_TONES:
+            detected_tone = parsed_tone
+        if not _REFUSAL_PATTERN.search(raw.strip().lower()):
+            shift_match = _CONFLICT_SHIFT_PATTERN.search(raw)
+            shift = shift_match.group(1).lower() if shift_match else "hold"
+            if shift == "soften":
+                next_stage = max(0, stage - 1)
+            elif shift == "escalate":
+                next_stage = min(2, stage + 1)
+    except Exception as exc:
+        logger.warning("Bedrock conflict/tone classification failed: %s", exc)
+
+    # Deterministic gate: cannot jump straight from Stage 2 (estranged) into mature.
+    # Abrupt spicy advances stay at Stage 2 unless the classifier marked `soften`.
+    if stage == 2 and detected_tone == "mature":
+        detected_tone = "default"
+    # From Stage 1 (softening), breaking through into mature promotes cleanly to Stage 0
+    # so `mature` and Stage 1's "don't rush explicit moves" directive never clash.
+    elif stage == 1 and detected_tone == "mature":
+        next_stage = 0
+
+    return detected_tone, next_stage

@@ -21,8 +21,21 @@ class Persona(models.Model):
     age = models.IntegerField(null=True, blank=True, default=21)
     border_color = models.CharField(max_length=32, default="#F43F5E")
     image_url = models.TextField(blank=True, default="")
+    INITIAL_CONFLICT_CHOICES = (
+        (0, "Romantic / Default"),
+        (2, "Estranged / Enemy"),
+    )
+
     greeting = models.TextField(blank=True, default="")
     memory_prompt = models.TextField(blank=True, default="")
+    initial_conflict_stage = models.IntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        choices=INITIAL_CONFLICT_CHOICES,
+        db_index=True,
+        help_text="Null = unclassified (auto-detected once on first new chat), 0 = romantic/default, 2 = estranged/enemy.",
+    )
     visibility = models.CharField(max_length=20, default="private")  # 'private' or 'public'
     is_community = models.BooleanField(default=False)
     likes_count = models.IntegerField(default=0)
@@ -142,15 +155,15 @@ class PersonaRelationshipState(models.Model):
     """
     Tracks private relationship dynamic and conflict stage between a specific user and persona.
     Stored in Neon PostgreSQL for 100% user-isolated emotional continuity.
-    Stage 0: Normal / Affectionate baseline (no conflict)
-    Stage 1: Active conflict / Breakup / Hurt
-    Stage 2: Softening / Working through it / Reconciling
-    Stage 3: Fully reconciled / Patched up (returns to baseline)
+    Stage 2: Estranged / Hostile (holds guarded distance, blocks instant mature flips)
+    Stage 1: Guarded / Softening (slow-burn vulnerability and lingering tension)
+    Stage 0: Open / Reconciled baseline (normal romantic baseline; overrides cold backstory when started_in_conflict=True)
     """
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user_identifier = models.CharField(max_length=128, db_index=True)
     persona_identifier = models.CharField(max_length=128, db_index=True)
     conflict_stage = models.IntegerField(default=0, db_index=True)
+    started_in_conflict = models.BooleanField(default=False)
     conflict_reason = models.TextField(blank=True, default="")
     story_tone = models.CharField(max_length=24, default="default", db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)

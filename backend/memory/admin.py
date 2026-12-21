@@ -17,13 +17,14 @@ class PersonaAdmin(admin.ModelAdmin):
         "publisher_name",
         "visibility",
         "is_community",
+        "initial_conflict_stage",
         "likes_count",
         "chats_count",
         "age",
         "created_at",
     )
     search_fields = ("name", "tagline", "publisher_name", "publisher_handle", "greeting", "memory_prompt")
-    list_filter = ("visibility", "is_community", "created_at")
+    list_filter = ("visibility", "is_community", "initial_conflict_stage", "created_at")
     readonly_fields = ("id", "created_at", "updated_at")
     ordering = ("-created_at",)
     fieldsets = (
@@ -31,7 +32,7 @@ class PersonaAdmin(admin.ModelAdmin):
             "fields": ("id", "name", "tagline", "age", "border_color", "image_url")
         }),
         ("Roleplay & Memory Prompts", {
-            "fields": ("greeting", "memory_prompt")
+            "fields": ("greeting", "memory_prompt", "initial_conflict_stage")
         }),
         ("Community & Stats", {
             "fields": ("visibility", "is_community", "creator", "publisher_name", "publisher_handle", "publisher_avatar", "likes_count", "chats_count")
@@ -40,6 +41,15 @@ class PersonaAdmin(admin.ModelAdmin):
             "fields": ("created_at", "updated_at")
         }),
     )
+
+    def save_model(self, request, obj, form, change):
+        if (
+            change
+            and ("memory_prompt" in form.changed_data or "greeting" in form.changed_data)
+            and "initial_conflict_stage" not in form.changed_data
+        ):
+            obj.initial_conflict_stage = None
+        super().save_model(request, obj, form, change)
 
 
 @admin.register(PersonaChatMessage)
@@ -73,11 +83,12 @@ class PersonaRelationshipStateAdmin(admin.ModelAdmin):
         "user_identifier",
         "persona_identifier",
         "conflict_stage",
+        "started_in_conflict",
         "conflict_reason",
         "updated_at",
     )
     search_fields = ("user_identifier", "persona_identifier", "conflict_reason")
-    list_filter = ("conflict_stage", "created_at", "updated_at")
+    list_filter = ("conflict_stage", "started_in_conflict", "created_at", "updated_at")
     readonly_fields = ("id", "created_at", "updated_at")
 
 

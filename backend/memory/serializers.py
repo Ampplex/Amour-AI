@@ -43,6 +43,7 @@ class PersonaSerializer(serializers.ModelSerializer):
             "image_url",
             "greeting",
             "memory_prompt",
+            "initial_conflict_stage",
             "visibility",
             "is_community",
             "likes_count",

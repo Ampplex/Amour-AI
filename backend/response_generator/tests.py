@@ -22,6 +22,8 @@ from response_generator.prompt_builder import build_roleplay_system_prompt
 from response_generator.tone_tracker import (
     _extract_tone_label,
     _get_bedrock_client,
+    classify_initial_conflict_stage_with_bedrock,
+    classify_tone_and_conflict_with_bedrock,
     classify_tone_with_bedrock,
 )
 from response_generator.usage_view import LLMUsageView
@@ -199,6 +201,41 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertNotEqual(streak_1.split("--- this turn ---")[1], streak_2.split("--- this turn ---")[1])
         self.assertNotEqual(streak_2.split("--- this turn ---")[1], streak_3.split("--- this turn ---")[1])
 
+    def test_default_prompt_allows_estrangement_and_conflict_exception(self):
+        prompt = self._build_sample(story_tone="default", is_autonomous_continue=False).lower()
+        self.assertNotIn("never behave like an aloof stranger", prompt)
+        self.assertIn("by default, you naturally carry genuine attraction", prompt)
+        self.assertIn("estrangement, divorce, rivalry, or active conflict", prompt)
+        self.assertIn("unresolved conflict or estrangement", prompt)
+        # Ensure turn focus tail also carries the conflict/estrangement exception
+        turn_tail = prompt.split("--- this turn ---")[1]
+        self.assertIn("unresolved conflict or estrangement", turn_tail)
+
+        default_auto_tail = self._build_sample(story_tone="default", is_autonomous_continue=True).lower().split("--- this turn ---")[1]
+        mature_auto_tail = self._build_sample(story_tone="mature", is_autonomous_continue=True).lower().split("--- this turn ---")[1]
+        self.assertIn("unresolved conflict or estrangement", default_auto_tail)
+        self.assertNotIn("unresolved conflict or estrangement", mature_auto_tail)
+
+    def test_conflict_directive_stages_and_kv_cache_safety(self):
+        baseline = self._build_sample(conflict_stage=0, started_in_conflict=False)
+        stage_2 = self._build_sample(conflict_stage=2, started_in_conflict=True)
+        stage_1 = self._build_sample(conflict_stage=1, started_in_conflict=True)
+        reconciled = self._build_sample(conflict_stage=0, started_in_conflict=True)
+
+        self.assertNotIn("Current relationship state (", baseline)
+        self.assertIn("Unresolved Conflict / Estranged", stage_2)
+        self.assertIn("Guarded but Softening", stage_1)
+        self.assertIn("soft vulnerability", stage_1)
+        self.assertNotIn("quiet vulnerability", stage_1)
+        self.assertIn("Reconciled", reconciled)
+        self.assertIn("Do not reset to acting cold", reconciled)
+
+        # Static prefix (Section 1) stays identical across all conflict stages for KV-cache reuse
+        marker = "--- CONVERSATION CONTEXT ---"
+        self.assertEqual(baseline.split(marker)[0], stage_2.split(marker)[0])
+        self.assertEqual(stage_2.split(marker)[0], stage_1.split(marker)[0])
+        self.assertEqual(stage_1.split(marker)[0], reconciled.split(marker)[0])
+
 
 class ToneTrackerParsingTests(SimpleTestCase):
     def test_extract_tone_label_handles_wrapped_and_punctuated_outputs(self):
@@ -285,6 +322,112 @@ class ToneTrackerParsingTests(SimpleTestCase):
         self.assertIs(c1, c2)
         self.assertIsNot(c1, c3)
         self.assertEqual(mock_boto.call_count, 2)
+
+    def test_classify_initial_conflict_stage_parses_0_2_and_handles_failures(self):
+        self.assertEqual(
+            classify_initial_conflict_stage_with_bedrock(
+                "Cold divorced ex-husband picking up his keys.",
+                classify_fn=lambda _msgs, **_kw: "2",
+            ),
+            2,
+        )
+        self.assertEqual(
+            classify_initial_conflict_stage_with_bedrock(
+                "Sweet childhood friend with a crush.",
+                classify_fn=lambda _msgs, **_kw: "0",
+            ),
+            0,
+        )
+        self.assertEqual(
+            classify_initial_conflict_stage_with_bedrock("", "", "", classify_fn=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not call"))),
+            0,
+        )
+        self.assertIsNone(
+            classify_initial_conflict_stage_with_bedrock(
+                "Divorced ex-husband.",
+                classify_fn=lambda _msgs, **_kw: (_ for _ in ()).throw(RuntimeError("timeout")),
+            )
+        )
+        self.assertIsNone(
+            classify_initial_conflict_stage_with_bedrock(
+                "Divorced ex-husband.",
+                classify_fn=lambda _msgs, **_kw: "I cannot classify this.",
+            )
+        )
+
+    def test_classify_tone_and_conflict_delegates_at_stage_0_and_gates_stage_2_mature(self):
+        # Stage 0 delegates cleanly to the original 1-word tone classifier
+        captured_prompts = []
+
+        def fake_stage_0(msgs, **_kw):
+            captured_prompts.append(msgs[0]["content"])
+            return "mature"
+
+        self.assertEqual(
+            classify_tone_and_conflict_with_bedrock("Pull me close", "default", 0, classify_fn=fake_stage_0),
+            ("mature", 0),
+        )
+        self.assertNotIn("Output EXACTLY two words", captured_prompts[0])
+
+        # Stage 2 clamps abrupt mature advances to default and keeps stage at 2 on hold/escalate
+        self.assertEqual(
+            classify_tone_and_conflict_with_bedrock(
+                "Kiss me right now",
+                "default",
+                2,
+                classify_fn=lambda _msgs, **_kw: "mature hold",
+            ),
+            ("default", 2),
+        )
+        self.assertEqual(
+            classify_tone_and_conflict_with_bedrock(
+                "Shut up and kiss me",
+                "default",
+                2,
+                classify_fn=lambda _msgs, **_kw: "mature escalate",
+            ),
+            ("default", 2),
+        )
+        # Only `soften` steps 2 -> 1 (still clamping mature -> default at stage 2)
+        self.assertEqual(
+            classify_tone_and_conflict_with_bedrock(
+                "I'm genuinely sorry for how I left things.",
+                "default",
+                2,
+                classify_fn=lambda _msgs, **_kw: "mature soften",
+            ),
+            ("default", 1),
+        )
+        # From stage 1, `soften` steps 1 -> 0 and allows mature
+        self.assertEqual(
+            classify_tone_and_conflict_with_bedrock(
+                "I still care about you. Come here.",
+                "default",
+                1,
+                classify_fn=lambda _msgs, **_kw: "mature soften",
+            ),
+            ("mature", 0),
+        )
+        # From stage 1, `mature hold` promotes to stage 0 so mature and stage 1 directives never clash
+        self.assertEqual(
+            classify_tone_and_conflict_with_bedrock(
+                "*I pull you in and kiss you.*",
+                "default",
+                1,
+                classify_fn=lambda _msgs, **_kw: "mature hold",
+            ),
+            ("mature", 0),
+        )
+        # From stage 1, `escalate` steps 1 -> 2
+        self.assertEqual(
+            classify_tone_and_conflict_with_bedrock(
+                "You never changed.",
+                "default",
+                1,
+                classify_fn=lambda _msgs, **_kw: "default escalate",
+            ),
+            ("default", 2),
+        )
 
 
 class GeneratorAndClientTests(SimpleTestCase):
@@ -856,7 +999,7 @@ class GeneratorAndClientTests(SimpleTestCase):
 
         with (
             patch("response_generator.generator.retrieve_context_for_user", return_value=raw_reeve_memory),
-            patch("response_generator.generator.classify_tone_with_bedrock") as mock_tone,
+            patch("response_generator.generator.classify_tone_and_conflict_with_bedrock") as mock_tone,
             patch(
                 "response_generator.generator.call_llm",
                 side_effect=[
@@ -901,7 +1044,7 @@ class GeneratorAndClientTests(SimpleTestCase):
         ]
         with (
             patch("response_generator.generator.retrieve_context_for_user", return_value=""),
-            patch("response_generator.generator.classify_tone_with_bedrock", return_value="default") as mock_tone,
+            patch("response_generator.generator.classify_tone_and_conflict_with_bedrock", return_value=("default", 0)) as mock_tone,
             patch("response_generator.generator.call_llm", return_value=("*I laugh quietly.* Try me.", "test-model")),
         ):
             res = generate_companion_reply(
@@ -917,8 +1060,37 @@ class GeneratorAndClientTests(SimpleTestCase):
         mock_tone.assert_called_once_with(
             user_message="Uhhhhuh...taking care of wife",
             current_tone="default",
+            current_conflict_stage=0,
             last_assistant_message="*I smirk softly.* Somebody sounds bold tonight.",
         )
+
+    def test_generator_persists_updated_conflict_stage_and_reconciled_flag(self):
+        with (
+            patch("response_generator.generator.retrieve_context_for_user", return_value=""),
+            patch("response_generator.generator.classify_tone_and_conflict_with_bedrock", return_value=("default", 1)) as mock_tone,
+            patch("response_generator.generator.call_llm", return_value=("*I look away.* You shouldn't be here.", "test-model")) as mock_call,
+        ):
+            res = generate_companion_reply(
+                message="I didn't come here to fight.",
+                namespace="usr_1_persona_2",
+                persona_name="Jun",
+                conversation_history=[],
+                current_conflict_stage=2,
+                started_in_conflict=True,
+                story_tone="default",
+                persist_exchange_to_memory=False,
+            )
+
+        self.assertTrue(res["success"])
+        self.assertEqual(res["conflict_stage"], 1)
+        mock_tone.assert_called_once_with(
+            user_message="I didn't come here to fight.",
+            current_tone="default",
+            current_conflict_stage=2,
+            last_assistant_message="",
+        )
+        system_prompt = mock_call.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("Guarded but Softening", system_prompt)
 
     def test_scrub_rejected_variants_handles_pending_and_block_boundaries(self):
         scrubbed = _scrub_rejected_variants_from_memory(

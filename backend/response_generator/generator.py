@@ -19,7 +19,7 @@ from memory.reeve_service import (
 from .prompt_builder import build_roleplay_system_prompt
 from .llm_client import call_llm
 from .sanitizer import sanitize_companion_reply
-from .tone_tracker import classify_tone_with_bedrock
+from .tone_tracker import classify_tone_and_conflict_with_bedrock
 
 logger = logging.getLogger("amour.response_generator")
 
@@ -338,6 +338,7 @@ def generate_companion_reply(
     user_name: str = "",
     conversation_history: list = None,
     current_conflict_stage: int = 0,
+    started_in_conflict: bool = False,
     user_key: str = None,
     persist_exchange_to_memory: bool = True,
     reply_length: str = "default",
@@ -393,7 +394,7 @@ def generate_companion_reply(
     if clean_tone not in {"default", "casual", "comfort", "mature"}:
         clean_tone = "default"
 
-    # Pure LLM-driven tone classification via Bedrock (no hardcoded regex)
+    # Pure LLM-driven tone & conflict classification via Bedrock (no hardcoded regex)
     last_assistant_msg = next(
         (
             turn["content"]
@@ -402,10 +403,12 @@ def generate_companion_reply(
         ),
         "",
     )
+    next_conflict_stage = max(0, min(2, int(current_conflict_stage or 0)))
     if clean_msg and not is_autonomous and not is_regenerate:
-        clean_tone = classify_tone_with_bedrock(
+        clean_tone, next_conflict_stage = classify_tone_and_conflict_with_bedrock(
             user_message=clean_msg,
             current_tone=clean_tone,
+            current_conflict_stage=next_conflict_stage,
             last_assistant_message=last_assistant_msg,
         )
 
@@ -430,6 +433,8 @@ def generate_companion_reply(
         is_regenerate=is_regenerate,
         rejected_variants=rejected_variants,
         autonomous_streak=autonomous_streak,
+        conflict_stage=next_conflict_stage,
+        started_in_conflict=started_in_conflict,
     )
 
     # 3 & 4. Direct LLM call with fallback model chain & TPM-safe token runways
@@ -543,7 +548,7 @@ def generate_companion_reply(
     return {
         "success": True,
         "reply": reply,
-        "conflict_stage": current_conflict_stage,
+        "conflict_stage": next_conflict_stage,
         "story_tone": clean_tone,
         "context": memory_context,
         "namespace": namespace,
