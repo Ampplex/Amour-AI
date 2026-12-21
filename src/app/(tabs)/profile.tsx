@@ -506,7 +506,7 @@ export default function ProfileScreen() {
           disabled={isDeletingAccount}
         >
           {isDeletingAccount ? (
-            <ActivityIndicator size="small" color="#A1A1AA" />
+            <ActivityIndicator size="small" color="#EF4444" />
           ) : (
             <Text style={styles.deleteAccountText}>Delete Account</Text>
           )}
@@ -911,7 +911,7 @@ const styles = StyleSheet.create({
     marginBottom: 26,
   },
   deleteAccountText: {
-    color: '#71717A',
+    color: '#EF4444',
     fontFamily: 'ChangaOne-Regular',
     fontSize: 14,
     textDecorationLine: 'underline',
