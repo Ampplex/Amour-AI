@@ -209,6 +209,30 @@ export async function saveCachedChatHistory(
   }
 }
 
+export async function removeCachedChatHistory(
+  personaId: string,
+  userId: string
+): Promise<void> {
+  if (!personaId || !userId) return;
+  const cleanUser = userId.trim();
+  const cleanPersona = personaId.trim();
+  chatHistoryMemoryCache.delete(chatCacheKey(cleanUser, cleanPersona));
+  try {
+    await AsyncStorage.removeItem(chatStorageKey(cleanUser, cleanPersona));
+    const idxKey = chatIndexKey(cleanUser);
+    const raw = await AsyncStorage.getItem(idxKey);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        const next = parsed.filter((id) => id !== cleanPersona);
+        await AsyncStorage.setItem(idxKey, JSON.stringify(next));
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function clearChatHistoryCache(userId?: string): Promise<void> {
   if (userId) {
     const cleanUser = userId.trim();
@@ -720,6 +744,54 @@ export async function deleteCustomResponseStyle(
       return { success: false, error: data?.error || `HTTP ${res.status}` };
     }
     return { success: true };
+  } catch (err: any) {
+    clearTimeout(timer);
+    return { success: false, error: err?.message || 'Network error' };
+  }
+}
+
+
+/**
+ * Permanently clears all messages and Reeve memories for a single persona chat.
+ * Keeps the user's locked response style intact.
+ */
+export async function clearPersonaChat(
+  personaId: string,
+  userId: string,
+  token?: string
+): Promise<{
+  success: boolean;
+  deleted_count?: number;
+  conflict_stage?: number;
+  story_tone?: string;
+  reeve_cleared?: boolean;
+  error?: string;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const userKey = await getOrCreateUserKey();
+    const baseUrl = await resolveActiveBaseUrl();
+    const res = await fetch(
+      `${baseUrl}/memory/personas/${encodeURIComponent(personaId)}/chat/?user_id=${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Memory-User-Key': userKey,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` };
+    }
+    lastBaseUrlVerifiedAt = Date.now();
+    await removeCachedChatHistory(personaId, userId);
+    return data;
   } catch (err: any) {
     clearTimeout(timer);
     return { success: false, error: err?.message || 'Network error' };

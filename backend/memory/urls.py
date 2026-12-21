@@ -21,6 +21,7 @@ from .views import (
     PersonaResponseStyleUpdateView,
     CustomResponseStyleView,
     CustomResponseStyleDetailView,
+    ClearPersonaChatView,
 )
 
 urlpatterns = [
@@ -40,6 +41,7 @@ urlpatterns = [
     path("response-styles/custom/", CustomResponseStyleView.as_view(), name="custom-response-style-create"),
     path("response-styles/custom/<uuid:style_id>/", CustomResponseStyleDetailView.as_view(), name="custom-response-style-detail"),
     path("personas/<str:persona_id>/response-style/", PersonaResponseStyleUpdateView.as_view(), name="persona-response-style-update"),
+    path("personas/<str:persona_id>/chat/", ClearPersonaChatView.as_view(), name="persona-chat-clear"),
     path("personas/<uuid:persona_id>/", PersonaDetailView.as_view(), name="persona-detail"),
     path("personas/<uuid:persona_id>/like/", PersonaLikeToggleView.as_view(), name="persona-like"),
     path("publishers/<str:handle>/follow/", PublisherFollowToggleView.as_view(), name="publisher-follow"),

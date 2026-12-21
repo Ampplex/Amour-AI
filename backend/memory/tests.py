@@ -1170,3 +1170,74 @@ class ResponseStyleLifecycleTests(TestCase):
         list_a = self.client.get(f"/api/memory/response-styles/?persona_id={self.persona_a}&user_id={user_a}").json()
         self.assertEqual(list_a["custom_styles"], [])
         self.assertEqual(list_a["active_style"]["style"], "casual")
+
+
+class ClearPersonaChatTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+
+    @patch("memory.views.clear_user_memories")
+    def test_clear_persona_chat_isolates_thread_resets_state_and_preserves_style(self, mock_clear_reeve):
+        from memory.models import Persona
+
+        persona_a = Persona.objects.create(
+            name="Jihoon",
+            tagline="Divorced ex-husband",
+            greeting="Check the box.",
+            memory_prompt="Divorced two months ago.",
+            visibility="public",
+            initial_conflict_stage=2,
+        )
+        persona_b = Persona.objects.create(
+            name="Kael",
+            tagline="Scholar",
+            greeting="Evening.",
+            memory_prompt="Warm scholar.",
+            visibility="public",
+            initial_conflict_stage=0,
+        )
+        user_a = "clear-user-a"
+        user_b = "clear-user-b"
+        pid_a = str(persona_a.id)
+        pid_b = str(persona_b.id)
+        ns_aa = f"usr_{user_a}_persona_{pid_a}"
+
+        PersonaChatMessage.objects.create(user_identifier=user_a, persona_identifier=pid_a, namespace=ns_aa, sender="user", text="hi 1")
+        PersonaChatMessage.objects.create(user_identifier=user_a, persona_identifier=pid_a, namespace=ns_aa, sender="bot", text="hello 1")
+        PersonaChatMessage.objects.create(user_identifier=user_a, persona_identifier=pid_b, namespace=f"usr_{user_a}_persona_{pid_b}", sender="user", text="keep b")
+        PersonaChatMessage.objects.create(user_identifier=user_b, persona_identifier=pid_a, namespace=f"usr_{user_b}_persona_{pid_a}", sender="user", text="keep user b")
+
+        PersonaRelationshipState.objects.create(
+            user_identifier=user_a,
+            persona_identifier=pid_a,
+            conflict_stage=0,
+            started_in_conflict=True,
+            conflict_reason="Resolved earlier",
+            story_tone="mature",
+            response_style="snappy",
+        )
+
+        res = self.client.delete(f"/api/memory/personas/{pid_a}/chat/?user_id={user_a}")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body["success"])
+        self.assertEqual(body["deleted_count"], 2)
+        self.assertEqual(body["conflict_stage"], 2)
+        self.assertEqual(body["story_tone"], "default")
+        self.assertTrue(body["reeve_cleared"])
+
+        # Only (user_a, persona_a) messages were deleted
+        self.assertEqual(PersonaChatMessage.objects.filter(user_identifier=user_a, persona_identifier=pid_a).count(), 0)
+        self.assertEqual(PersonaChatMessage.objects.filter(user_identifier=user_a, persona_identifier=pid_b).count(), 1)
+        self.assertEqual(PersonaChatMessage.objects.filter(user_identifier=user_b, persona_identifier=pid_a).count(), 1)
+
+        # Relationship state reset to persona baseline, response_style preserved
+        rel = PersonaRelationshipState.objects.get(user_identifier=user_a, persona_identifier=pid_a)
+        self.assertEqual(rel.conflict_stage, 2)
+        self.assertTrue(rel.started_in_conflict)
+        self.assertEqual(rel.conflict_reason, "")
+        self.assertEqual(rel.story_tone, "default")
+        self.assertEqual(rel.response_style, "snappy")
+
+        # Reeve namespace cleared strictly for (user_a, persona_a)
+        mock_clear_reeve.assert_called_once_with(ns_aa)

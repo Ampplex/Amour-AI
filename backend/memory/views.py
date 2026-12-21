@@ -2784,5 +2784,103 @@ class CustomResponseStyleDetailView(APIView):
         return Response({"success": True, "deleted_id": str(style_id)}, status=status.HTTP_200_OK)
 
 
+class ClearPersonaChatView(APIView):
+    """
+    Permanently clears all messages and Reeve memories for a single (user_id, persona_id) chat.
+    Resets conversation tone and conflict stage back to the persona baseline while preserving
+    the user's locked response style.
+    """
+    permission_classes = [AllowAny]
+
+    def delete(self, request, persona_id):
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from .models import Persona, PersonaChatMessage, PersonaRelationshipState
+
+        clean_persona_id = str(persona_id or "").strip()
+        user_id = _resolve_style_user_id(request)
+        if not user_id:
+            return Response({"error": "user_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not clean_persona_id:
+            return Response({"error": "persona_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        clean_user_id = str(user_id).strip().replace(":", "_").replace("/", "_")
+        clean_ns_persona_id = clean_persona_id.replace(":", "_").replace("/", "_")
+        canonical_namespace = f"usr_{clean_user_id}_persona_{clean_ns_persona_id}"
+
+        msg_qs = PersonaChatMessage.objects.filter(
+            user_identifier=user_id,
+            persona_identifier=clean_persona_id,
+        )
+        namespaces = {
+            ns for ns in msg_qs.values_list("namespace", flat=True).distinct() if ns
+        }
+        namespaces.add(canonical_namespace)
+
+        try:
+            persona_obj = Persona.objects.filter(id=clean_persona_id).first()
+        except (ValueError, DjangoValidationError):
+            persona_obj = None
+
+        initial_stage = (
+            int(persona_obj.initial_conflict_stage)
+            if (persona_obj and persona_obj.initial_conflict_stage in (0, 2))
+            else 0
+        )
+
+        with transaction.atomic():
+            deleted_count, _ = msg_qs.delete()
+            rel_state = PersonaRelationshipState.objects.filter(
+                user_identifier=user_id,
+                persona_identifier=clean_persona_id,
+            ).first()
+            if rel_state:
+                rel_state.conflict_stage = initial_stage
+                rel_state.started_in_conflict = initial_stage > 0
+                rel_state.conflict_reason = ""
+                rel_state.story_tone = "default"
+                rel_state.save(
+                    update_fields=[
+                        "conflict_stage",
+                        "started_in_conflict",
+                        "conflict_reason",
+                        "story_tone",
+                        "updated_at",
+                    ]
+                )
+
+        # Best-effort Reeve memory wipe + pending WriteBuffer discard (never fail after DB clear)
+        reeve_cleared = True
+        for ns in namespaces:
+            try:
+                from threelane_memory.write_buffer import get_write_buffer
+                get_write_buffer().discard_speaker(ns)
+            except Exception:
+                pass
+            try:
+                clear_user_memories(ns)
+            except Exception as exc:
+                reeve_cleared = False
+                logger.warning("Reeve clear_user_memories failed for %s: %s", ns, exc)
+
+        logger.info(
+            "Cleared chat for user=%s persona=%s deleted_count=%d reeve_cleared=%s",
+            user_id,
+            clean_persona_id,
+            deleted_count,
+            reeve_cleared,
+        )
+        return Response(
+            {
+                "success": True,
+                "persona_id": clean_persona_id,
+                "deleted_count": deleted_count,
+                "conflict_stage": initial_stage,
+                "story_tone": "default",
+                "reeve_cleared": reeve_cleared,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
 
 

@@ -39,6 +39,8 @@ import {
   switchChatMessageVariant,
   editBotChatMessage,
   updatePersonaResponseStyle,
+  clearPersonaChat,
+  removeCachedChatHistory,
 } from '../services/chatService';
 import { useAuth } from '../context/AuthContext';
 import { showAlert } from '../context/AlertContext';
@@ -1140,6 +1142,68 @@ export default function CompanionChatModal({
     [messages, user?.id, user?.token]
   );
 
+  const handleClearChat = React.useCallback(() => {
+    const targetPersona = activePersona || persona;
+    if (!targetPersona) return;
+    const displayName = cleanPersonaChipName(targetPersona.name);
+
+    showAlert(
+      'Clear this chat?',
+      `This permanently deletes all messages and memories with ${displayName}. Your locked response style will stay unchanged.`,
+      [
+        {
+          text: 'Cancel',
+          style: 'cancel',
+        },
+        {
+          text: 'Clear Chat',
+          style: 'destructive',
+          onPress: async () => {
+            try {
+              const uId = await resolveConversationUserId(user?.id);
+              const res = await clearPersonaChat(targetPersona.id, uId, user?.token);
+              if (!res.success) {
+                showAlert(
+                  'Clear Chat Failed',
+                  res.error || 'Could not clear this chat. Please try again.',
+                  [{ text: 'OK', style: 'primary' }],
+                  'danger'
+                );
+                return;
+              }
+              activeSessionTokenRef.current += 1;
+              await removeCachedChatHistory(targetPersona.id, uId);
+              hasLoadedEarlierRef.current = false;
+              cacheSyncReadyRef.current = false;
+              contentHeightRef.current = 0;
+              setMessages([]);
+              setHasMoreHistory(false);
+              setHistoryPage(1);
+              setHistoryLoadError(false);
+              setIsLoadingHistory(false);
+              setIsCheckingLocalCache(false);
+              setIsTyping(false);
+              setEditingMessageId(null);
+              setActionMenuMessage(null);
+              setDirectionTargetMsgId(null);
+              setDirectionText('');
+              setInputText('');
+              setHistoryListKey((prev) => prev + 1);
+            } catch (err: any) {
+              showAlert(
+                'Clear Chat Failed',
+                err?.message || 'Network error while clearing chat.',
+                [{ text: 'OK', style: 'primary' }],
+                'danger'
+              );
+            }
+          },
+        },
+      ],
+      'warning'
+    );
+  }, [activePersona, persona, user?.id, user?.token]);
+
   const handleSwitchVariant = React.useCallback(
     async (messageId: string, targetIndex: number) => {
       const targetMsg = messages.find((m) => m.id === messageId);
@@ -1984,6 +2048,11 @@ export default function CompanionChatModal({
                     text: 'View Profile',
                     style: 'primary',
                     onPress: () => setIsDetailModalOpen(true),
+                  },
+                  {
+                    text: 'Clear Chat',
+                    style: 'destructive',
+                    onPress: handleClearChat,
                   },
                   {
                     text: 'Report AI Companion',
