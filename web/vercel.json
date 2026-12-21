@@ -2,6 +2,43 @@
   "installCommand": "npm install --no-audit --no-fund",
   "buildCommand": "npm run build",
   "outputDirectory": "dist/web/browser",
+  "redirects": [
+    {
+      "source": "/tabs",
+      "destination": "https://play.google.com/store/apps/details?id=com.amour.chat",
+      "permanent": false
+    },
+    {
+      "source": "/tabs/:path*",
+      "destination": "https://play.google.com/store/apps/details?id=com.amour.chat",
+      "permanent": false
+    },
+    {
+      "source": "/login",
+      "destination": "https://play.google.com/store/apps/details?id=com.amour.chat",
+      "permanent": false
+    },
+    {
+      "source": "/signup",
+      "destination": "https://play.google.com/store/apps/details?id=com.amour.chat",
+      "permanent": false
+    },
+    {
+      "source": "/forgot-password",
+      "destination": "https://play.google.com/store/apps/details?id=com.amour.chat",
+      "permanent": false
+    },
+    {
+      "source": "/app",
+      "destination": "https://play.google.com/store/apps/details?id=com.amour.chat",
+      "permanent": false
+    },
+    {
+      "source": "/p/:path*",
+      "destination": "https://play.google.com/store/apps/details?id=com.amour.chat",
+      "permanent": false
+    }
+  ],
   "rewrites": [
     {
       "source": "/(.*)",

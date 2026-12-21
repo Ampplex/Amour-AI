@@ -1,9 +1,7 @@
 import { CommonModule } from '@angular/common';
-import { Component, OnDestroy, computed, inject, signal } from '@angular/core';
-import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { Component, OnDestroy, computed, signal } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { AmourLogoComponent } from '../../components/amour-logo/amour-logo.component';
-import { AuthService } from '../../services/auth.service';
 
 export type HeroMood = 'Romantic' | 'Playful' | 'Deep Story';
 export type HeroStyle = 'Balanced' | 'Expressive' | 'Short';
@@ -349,19 +347,18 @@ const MARQUEE_VIBES = [
   'Creative Co-Writing',
   'Private by Default',
   'Custom Characters',
-  'Phone & Web Sync',
+  'Available on Google Play',
 ];
 
 @Component({
   selector: 'app-landing-screen',
   standalone: true,
-  imports: [CommonModule, FormsModule, RouterLink, AmourLogoComponent],
+  imports: [CommonModule, RouterLink, AmourLogoComponent],
   templateUrl: './landing.component.html',
   styleUrl: './landing.component.scss',
 })
 export class LandingScreenComponent implements OnDestroy {
-  private readonly authService = inject(AuthService);
-  private readonly router = inject(Router);
+  readonly playStoreUrl = 'https://play.google.com/store/apps/details?id=com.amour.chat';
 
   readonly personas = SHOWCASE_PERSONAS;
   readonly categories = CATEGORIES;
@@ -371,7 +368,6 @@ export class LandingScreenComponent implements OnDestroy {
   readonly studioSwatches = STUDIO_SWATCHES;
   readonly marqueeVibes = MARQUEE_VIBES;
 
-  readonly isLoggedIn = computed(() => this.authService.isLoggedIn());
   readonly activeHeroIndex = signal(0);
   readonly selectedMoodIndex = signal(0);
   readonly selectedStyleIndex = signal(0);
@@ -399,9 +395,6 @@ export class LandingScreenComponent implements OnDestroy {
     }
     return this.personas.filter((item) => item.category === category);
   });
-
-  quickEmail = '';
-  emailError = '';
 
   private typingTimerId: number | null = null;
 
@@ -452,24 +445,6 @@ export class LandingScreenComponent implements OnDestroy {
 
   selectSwatch(index: number): void {
     this.activeSwatchIndex.set(index);
-  }
-
-  openAppDestination(): string {
-    return this.isLoggedIn() ? '/tabs/home' : '/login';
-  }
-
-  handleQuickStart(): void {
-    const trimmed = this.quickEmail.trim();
-    if (trimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      this.emailError = 'Please enter a valid email address or leave this blank.';
-      return;
-    }
-    this.emailError = '';
-    if (trimmed) {
-      this.router.navigate(['/signup'], { queryParams: { email: trimmed } });
-    } else {
-      this.router.navigate([this.isLoggedIn() ? '/tabs/home' : '/signup']);
-    }
   }
 
   private previewMoodReply(userLine: string | null): void {
