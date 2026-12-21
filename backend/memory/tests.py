@@ -428,3 +428,42 @@ class PublisherHandlePrivacyTests(TestCase):
                 publisher_handle=f"@{old_username}", user_identifier="follower-1"
             ).exists()
         )
+
+    def test_public_persona_patch_updates_image_and_ignores_local_uri(self):
+        from memory.models import Persona
+        persona = Persona.objects.create(
+            creator=self.user,
+            name="Mei",
+            visibility="public",
+            is_community=True,
+            image_url="https://example.com/old.jpg",
+        )
+
+        # Valid S3/HTTPS image URL updates cleanly
+        new_url = "https://reeve-devpilot-downloads-309490998255.s3.us-west-2.amazonaws.com/bot_pictures/new.jpg"
+        ok_res = self.client.patch(
+            f"/api/memory/personas/{persona.id}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "is_public_edit": True,
+                "image_url": new_url,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(ok_res.status_code, 200)
+        persona.refresh_from_db()
+        self.assertEqual(persona.image_url, new_url)
+
+        # Local device URI must be ignored rather than corrupting the public image
+        bad_res = self.client.patch(
+            f"/api/memory/personas/{persona.id}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "is_public_edit": True,
+                "image_url": "file:///data/user/0/cache/local.jpg",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_res.status_code, 200)
+        persona.refresh_from_db()
+        self.assertEqual(persona.image_url, new_url)

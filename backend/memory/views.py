@@ -1763,6 +1763,9 @@ class PersonaDetailView(APIView):
             patch_data = request.data.copy()
             if persona.creator:
                 patch_data.pop("publisher_handle", None)
+            raw_image_url = str(patch_data.get("image_url") or "")
+            if raw_image_url.startswith("file://") or raw_image_url.startswith("content://"):
+                patch_data.pop("image_url", None)
             serializer = PersonaSerializer(persona, data=patch_data, partial=True)
             if serializer.is_valid():
                 updated_persona = serializer.save()
@@ -1853,6 +1856,9 @@ class PersonaDetailView(APIView):
         patch_data = request.data.copy()
         if persona.creator:
             patch_data.pop("publisher_handle", None)
+        raw_image_url = str(patch_data.get("image_url") or "")
+        if raw_image_url.startswith("file://") or raw_image_url.startswith("content://"):
+            patch_data.pop("image_url", None)
         serializer = PersonaSerializer(persona, data=patch_data, partial=True)
         if serializer.is_valid():
             updated_persona = serializer.save()

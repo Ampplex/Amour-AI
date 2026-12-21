@@ -135,11 +135,11 @@ async function fetchWithTimeout(url: string, options: RequestInit = {}, timeoutM
   }
 }
 
-async function tryServerFetch(path: string, options: RequestInit = {}): Promise<Response | null> {
+async function tryServerFetch(path: string, options: RequestInit = {}, timeoutMs = 10000): Promise<Response | null> {
   for (const base of CANDIDATE_URLS) {
     try {
       const url = `${base}${path}`;
-      const res = await fetchWithTimeout(url, options, 10000);
+      const res = await fetchWithTimeout(url, options, timeoutMs);
       if (res.ok) return res;
     } catch {
       // try next candidate
@@ -208,14 +208,18 @@ export async function uploadPersonaAvatarToS3(
   filename = 'avatar.jpg'
 ): Promise<string | null> {
   try {
-    const res = await tryServerFetch('/memory/upload-image/', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        image_base64: base64Data,
-        filename,
-      }),
-    });
+    const res = await tryServerFetch(
+      '/memory/upload-image/',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_base64: base64Data,
+          filename,
+        }),
+      },
+      30000
+    );
     if (res && res.ok) {
       const data = await res.json();
       if (data?.url && typeof data.url === 'string') {
@@ -365,6 +369,7 @@ export async function updatePublicPersonaDetails(
     memory_prompt?: string;
     border_color?: string;
     age?: number;
+    image_url?: string;
   },
   userId?: string
 ): Promise<{ success: boolean; persona?: PersonaItem; error?: string }> {

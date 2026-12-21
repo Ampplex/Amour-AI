@@ -212,6 +212,32 @@ export function clearFeedMemoryCache() {
 }
 
 /**
+ * Updates cached feed entries in-place when a creator edits a published persona.
+ */
+export function patchFeedCachePersona(
+  updated: Partial<PersonaItem> & { id: string }
+) {
+  for (const [pageNum, items] of inMemoryPageCache.entries()) {
+    inMemoryPageCache.set(
+      pageNum,
+      items.map((p) => (p.id === updated.id ? { ...p, ...updated } : p))
+    );
+  }
+  AsyncStorage.getItem(FEED_CACHE_KEY)
+    .then((cached) => {
+      if (!cached) return;
+      try {
+        const parsed: FeedPersonaItem[] = JSON.parse(cached);
+        const next = parsed.map((p) =>
+          p.id === updated.id ? { ...p, ...updated } : p
+        );
+        AsyncStorage.setItem(FEED_CACHE_KEY, JSON.stringify(next)).catch(() => {});
+      } catch {}
+    })
+    .catch(() => {});
+}
+
+/**
  * Fetch a page of public community personas with pagination.
  */
 export async function fetchFeedPage(

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -14,8 +14,14 @@ import {
   KeyboardAvoidingView,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import Svg, { Path } from 'react-native-svg';
-import { PersonaItem, updatePublicPersonaDetails } from '../services/personaService';
+import * as ImagePicker from 'expo-image-picker';
+import Svg, { Path, Circle } from 'react-native-svg';
+import {
+  PersonaItem,
+  updatePublicPersonaDetails,
+  uploadPersonaAvatarToS3,
+} from '../services/personaService';
+import { patchFeedCachePersona } from '../services/feedService';
 import { useAuth } from '../context/AuthContext';
 import { showAlert } from '../context/AlertContext';
 
@@ -49,6 +55,21 @@ function GlobeIcon({ size = 14, color = '#D4D4D8' }: { size?: number; color?: st
   );
 }
 
+function CameraIcon({ size = 13, color = '#FFFFFF' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"
+        stroke={color}
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Circle cx="12" cy="13" r="4" stroke={color} strokeWidth="2" />
+    </Svg>
+  );
+}
+
 interface EditPublicPersonaModalProps {
   visible: boolean;
   persona: PersonaItem | null;
@@ -67,7 +88,11 @@ export default function EditPublicPersonaModal({
   const [tagline, setTagline] = useState('');
   const [greeting, setGreeting] = useState('');
   const [memoryPrompt, setMemoryPrompt] = useState('');
+  const [imageUri, setImageUri] = useState('');
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const pendingBase64Ref = useRef<string | null>(null);
+  const pendingFileNameRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (persona && visible) {
@@ -75,6 +100,9 @@ export default function EditPublicPersonaModal({
       setTagline(persona.tagline || '');
       setGreeting(persona.greeting || '');
       setMemoryPrompt(persona.memory_prompt || '');
+      setImageUri(persona.image_url || '');
+      pendingBase64Ref.current = null;
+      pendingFileNameRef.current = null;
     }
   }, [persona, visible]);
 
@@ -82,26 +110,148 @@ export default function EditPublicPersonaModal({
 
   const borderColor = persona.border_color || '#F43F5E';
 
+  const handlePickPhoto = async () => {
+    if (isUploadingPhoto || isSaving) return;
+    try {
+      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) {
+        showAlert(
+          'Permission Needed',
+          'Please allow photo library access to change this persona image.',
+          [{ text: 'OK', style: 'primary' }],
+          'warning'
+        );
+        return;
+      }
+
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+        base64: true,
+      });
+
+      if (result.canceled || !result.assets || result.assets.length === 0) {
+        return;
+      }
+
+      const asset = result.assets[0];
+      if (!asset.base64) {
+        showAlert(
+          'Upload Failed',
+          'Could not read image data. Please pick another photo.',
+          [{ text: 'OK' }],
+          'danger'
+        );
+        return;
+      }
+
+      setImageUri(asset.uri);
+      pendingBase64Ref.current = asset.base64;
+      pendingFileNameRef.current = asset.fileName || 'avatar.jpg';
+
+      setIsUploadingPhoto(true);
+      const s3Url = await uploadPersonaAvatarToS3(
+        asset.base64,
+        asset.fileName || 'avatar.jpg'
+      );
+      setIsUploadingPhoto(false);
+
+      if (s3Url) {
+        setImageUri(s3Url);
+        pendingBase64Ref.current = null;
+      } else {
+        showAlert(
+          'Upload Notice',
+          'Could not upload the photo right now. Save will retry automatically.',
+          [{ text: 'OK' }],
+          'warning'
+        );
+      }
+    } catch (err: any) {
+      setIsUploadingPhoto(false);
+      showAlert(
+        'Photo Error',
+        err?.message || 'An error occurred while selecting a photo.',
+        [{ text: 'OK' }],
+        'danger'
+      );
+    }
+  };
+
   const handleSave = async () => {
     if (!name.trim()) {
       showAlert('Required Field', 'Please enter a persona name.', [{ text: 'OK' }], 'warning');
       return;
     }
 
+    if (isUploadingPhoto) {
+      showAlert(
+        'Uploading Photo',
+        'Please wait a moment while your new persona image finishes uploading.',
+        [{ text: 'OK', style: 'primary' }],
+        'warning'
+      );
+      return;
+    }
+
     setIsSaving(true);
     try {
-      const res = await updatePublicPersonaDetails(
-        persona.id,
-        {
-          name: name.trim(),
-          tagline: tagline.trim(),
-          greeting: greeting.trim(),
-          memory_prompt: memoryPrompt.trim(),
-        },
-        user?.id
-      );
+      let finalImageUrl = imageUri;
+      const isLocalUri =
+        finalImageUrl.startsWith('file://') || finalImageUrl.startsWith('content://');
+
+      if (isLocalUri) {
+        if (!pendingBase64Ref.current) {
+          showAlert(
+            'Image Upload Failed',
+            'Please select the photo again so it can be uploaded.',
+            [{ text: 'OK' }],
+            'danger'
+          );
+          setIsSaving(false);
+          return;
+        }
+        const retriedUrl = await uploadPersonaAvatarToS3(
+          pendingBase64Ref.current,
+          pendingFileNameRef.current || 'avatar.jpg'
+        );
+        if (!retriedUrl) {
+          showAlert(
+            'Image Upload Failed',
+            'Could not upload your new image. Please check your connection and try again.',
+            [{ text: 'OK' }],
+            'danger'
+          );
+          setIsSaving(false);
+          return;
+        }
+        finalImageUrl = retriedUrl;
+        setImageUri(retriedUrl);
+        pendingBase64Ref.current = null;
+      }
+
+      const updates: {
+        name: string;
+        tagline: string;
+        greeting: string;
+        memory_prompt: string;
+        image_url?: string;
+      } = {
+        name: name.trim(),
+        tagline: tagline.trim(),
+        greeting: greeting.trim(),
+        memory_prompt: memoryPrompt.trim(),
+      };
+      if (finalImageUrl !== (persona.image_url || '')) {
+        updates.image_url = finalImageUrl;
+      }
+
+      const res = await updatePublicPersonaDetails(persona.id, updates, user?.id);
 
       if (res.success && res.persona) {
+        patchFeedCachePersona(res.persona);
         showAlert(
           'Public Version Updated',
           `"${name.trim()}" has been updated in the public community feed. All users will now see these details.`,
@@ -154,9 +304,9 @@ export default function EditPublicPersonaModal({
           </View>
 
           <TouchableOpacity
-            style={[styles.saveHeaderBtn, isSaving && styles.saveHeaderBtnDisabled]}
+            style={[styles.saveHeaderBtn, (isSaving || isUploadingPhoto) && styles.saveHeaderBtnDisabled]}
             onPress={handleSave}
-            disabled={isSaving}
+            disabled={isSaving || isUploadingPhoto}
             activeOpacity={0.8}
           >
             {isSaving ? (
@@ -187,23 +337,49 @@ export default function EditPublicPersonaModal({
           >
             {/* Avatar Row */}
             <View style={styles.avatarPreviewRow}>
-              {persona.image_url ? (
-                <Image
-                  source={{ uri: persona.image_url }}
-                  style={[styles.avatarImg, { borderColor }]}
-                  fadeDuration={0}
-                />
-              ) : (
-                <View style={[styles.avatarFallback, { backgroundColor: borderColor }]}>
-                  <Text style={styles.avatarLetter}>{name.charAt(0).toUpperCase() || 'P'}</Text>
+              <TouchableOpacity
+                onPress={handlePickPhoto}
+                disabled={isUploadingPhoto || isSaving}
+                activeOpacity={0.8}
+                style={styles.avatarPickerWrap}
+                accessibilityRole="button"
+                accessibilityLabel="Change persona image"
+              >
+                {imageUri ? (
+                  <Image
+                    source={{ uri: imageUri }}
+                    style={[styles.avatarImg, { borderColor }]}
+                    fadeDuration={0}
+                  />
+                ) : (
+                  <View style={[styles.avatarFallback, { backgroundColor: borderColor }]}>
+                    <Text style={styles.avatarLetter}>{name.charAt(0).toUpperCase() || 'P'}</Text>
+                  </View>
+                )}
+                <View style={styles.avatarCameraBadge}>
+                  {isUploadingPhoto ? (
+                    <ActivityIndicator size="small" color="#FFFFFF" />
+                  ) : (
+                    <CameraIcon size={11} color="#FFFFFF" />
+                  )}
                 </View>
-              )}
+              </TouchableOpacity>
               <View style={styles.avatarInfoCol}>
                 <Text style={styles.avatarInfoName} numberOfLines={1}>{name || 'Persona'}</Text>
                 <Text style={styles.avatarInfoHandle}>
                   {persona.publisher_handle || (user?.username ? `@${user.username}` : '@creator')}
                 </Text>
               </View>
+              <TouchableOpacity
+                style={[styles.changePhotoBtn, (isUploadingPhoto || isSaving) && styles.saveBtnDisabled]}
+                onPress={handlePickPhoto}
+                disabled={isUploadingPhoto || isSaving}
+                activeOpacity={0.75}
+              >
+                <Text style={styles.changePhotoBtnText}>
+                  {isUploadingPhoto ? 'Uploading...' : 'Change Photo'}
+                </Text>
+              </TouchableOpacity>
             </View>
 
             {/* Field: Name */}
@@ -284,9 +460,9 @@ export default function EditPublicPersonaModal({
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.saveBtn, isSaving && styles.saveBtnDisabled]}
+            style={[styles.saveBtn, (isSaving || isUploadingPhoto) && styles.saveBtnDisabled]}
             onPress={handleSave}
-            disabled={isSaving}
+            disabled={isSaving || isUploadingPhoto}
             activeOpacity={0.85}
           >
             {isSaving ? (
@@ -391,21 +567,37 @@ const styles = StyleSheet.create({
     borderColor: '#2E2E32',
     marginBottom: 20,
   },
+  avatarPickerWrap: {
+    position: 'relative',
+  },
   avatarImg: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
     borderWidth: 2,
   },
   avatarFallback: {
-    width: 50,
-    height: 50,
-    borderRadius: 25,
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarCameraBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: '#27272A',
+    borderWidth: 1.5,
+    borderColor: '#171717',
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarLetter: {
-    fontSize: 20,
+    fontSize: 22,
     fontWeight: '700',
     color: '#FFFFFF',
   },
@@ -421,6 +613,19 @@ const styles = StyleSheet.create({
   avatarInfoHandle: {
     fontSize: 12,
     color: '#9CA3AF',
+  },
+  changePhotoBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 10,
+    backgroundColor: '#2C2C32',
+    borderWidth: 1,
+    borderColor: '#3E3E46',
+  },
+  changePhotoBtnText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#FFFFFF',
   },
   fieldSection: {
     marginBottom: 18,

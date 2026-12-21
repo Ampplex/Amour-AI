@@ -1618,6 +1618,11 @@ export default function CompanionChatModal({
     ]
   );
 
+  const editingMessage = editingMessageId
+    ? messages.find((m) => m.id === editingMessageId)
+    : undefined;
+  const isEditingBot = editingMessage?.sender === 'bot';
+
   const backdropOpacity = slideAnim.interpolate({
     inputRange: [0, width],
     outputRange: [0.65, 0],
@@ -1886,7 +1891,7 @@ export default function CompanionChatModal({
               <View style={styles.editingBannerLeft}>
                 <EditIcon size={12} color={borderColor} />
                 <Text style={styles.editingBannerText}>
-                  {messages.find((m) => m.id === editingMessageId)?.sender === 'bot'
+                  {isEditingBot
                     ? 'Editing persona response'
                     : 'Editing message'}
                 </Text>
@@ -1909,10 +1914,13 @@ export default function CompanionChatModal({
 
             <TextInput
               ref={chatInputRef}
-              style={styles.chatTextInput}
+              style={[
+                styles.chatTextInput,
+                isEditingBot && styles.chatTextInputEditingBot,
+              ]}
               placeholder={
                 editingMessageId
-                  ? messages.find((m) => m.id === editingMessageId)?.sender === 'bot'
+                  ? isEditingBot
                     ? 'Edit persona response...'
                     : 'Edit your message...'
                   : 'Type a message...'
@@ -1921,7 +1929,8 @@ export default function CompanionChatModal({
               value={inputText}
               onChangeText={setInputText}
               multiline
-              maxLength={1000}
+              scrollEnabled
+              maxLength={isEditingBot ? 10000 : 1000}
             />
 
             <TouchableOpacity
@@ -2683,6 +2692,9 @@ const styles = StyleSheet.create({
     minHeight: 38,
     maxHeight: 100,
     paddingVertical: 6,
+  },
+  chatTextInputEditingBot: {
+    maxHeight: 180,
   },
   sendBtn: {
     width: 36,
