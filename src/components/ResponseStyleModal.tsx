@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   StyleSheet,
   View,
@@ -8,8 +8,10 @@ import {
   ScrollView,
   TextInput,
   ActivityIndicator,
+  Keyboard,
   KeyboardAvoidingView,
   Platform,
+  useWindowDimensions,
 } from 'react-native';
 import Svg, { Path, Circle, Rect } from 'react-native-svg';
 import {
@@ -193,6 +195,10 @@ export default function ResponseStyleModal({
   const [expandedSlug, setExpandedSlug] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
 
+  const { height: windowHeight } = useWindowDimensions();
+  const scrollViewRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const [keyboardHeight, setKeyboardHeight] = useState<number>(0);
+
   // Create / Edit custom style form state
   const [formOpen, setFormOpen] = useState<boolean>(false);
   const [editingStyleId, setEditingStyleId] = useState<string | null>(null);
@@ -201,6 +207,26 @@ export default function ResponseStyleModal({
   const [formInstruction, setFormInstruction] = useState<string>('');
   const [formError, setFormError] = useState<string>('');
   const [savingForm, setSavingForm] = useState<boolean>(false);
+
+  // Track software keyboard height so Android <Modal> lifts the bottom sheet above the keyboard
+  useEffect(() => {
+    if (!visible) {
+      setKeyboardHeight(0);
+      return;
+    }
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setKeyboardHeight(e.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [visible]);
 
   const loadStyles = useCallback(async () => {
     if (!personaId || !userId) return;
@@ -234,6 +260,9 @@ export default function ResponseStyleModal({
     setFormInstruction('');
     setFormError('');
     setFormOpen(true);
+    setTimeout(() => {
+      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+    }, 40);
   };
 
   const handleOpenEditForm = (style: CustomResponseStyle) => {
@@ -243,6 +272,9 @@ export default function ResponseStyleModal({
     setFormInstruction(style.instruction);
     setFormError('');
     setFormOpen(true);
+    setTimeout(() => {
+      scrollViewRef.current?.scrollTo({ y: 0, animated: true });
+    }, 40);
   };
 
   const handleSaveCustomStyle = async () => {
@@ -319,11 +351,30 @@ export default function ResponseStyleModal({
     >
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-        style={styles.overlay}
+        style={[
+          styles.overlay,
+          Platform.OS === 'android' && keyboardHeight > 0
+            ? { paddingBottom: keyboardHeight }
+            : null,
+        ]}
       >
-        <TouchableOpacity style={styles.backdrop} activeOpacity={1} onPress={onClose} />
+        <TouchableOpacity
+          style={styles.backdrop}
+          activeOpacity={1}
+          onPress={() => {
+            Keyboard.dismiss();
+            onClose();
+          }}
+        />
 
-        <View style={styles.sheet}>
+        <View
+          style={[
+            styles.sheet,
+            keyboardHeight > 0
+              ? { maxHeight: Math.max(260, windowHeight - keyboardHeight - 40) }
+              : null,
+          ]}
+        >
           <View style={styles.headerRow}>
             <View style={styles.headerTextCol}>
               <Text style={styles.title}>Response Style</Text>
@@ -361,8 +412,12 @@ export default function ResponseStyleModal({
           </View>
 
           <ScrollView
+            ref={scrollViewRef}
             style={styles.scrollArea}
-            contentContainerStyle={styles.scrollContent}
+            contentContainerStyle={[
+              styles.scrollContent,
+              formOpen ? { paddingBottom: 28 } : null,
+            ]}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}
           >
@@ -464,6 +519,11 @@ export default function ResponseStyleModal({
                       onChangeText={setFormInstruction}
                       maxLength={240}
                       multiline
+                      onFocus={() => {
+                        setTimeout(() => {
+                          scrollViewRef.current?.scrollTo({ y: 90, animated: true });
+                        }, 120);
+                      }}
                     />
                     <Text style={styles.charCount}>{formInstruction.length} / 240</Text>
                     {formError ? <Text style={styles.formError}>{formError}</Text> : null}
