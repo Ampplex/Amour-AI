@@ -45,3 +45,14 @@ services:
         value: "https://api.closi.online"
       - key: BREVO_SENDER_NAME
         value: "Closi AI"
+
+  - type: web
+    name: closi-web
+    runtime: static
+    rootDir: web
+    buildCommand: "npm ci && npm run build"
+    staticPublishPath: dist/web/browser
+    routes:
+      - type: rewrite
+        source: /*
+        destination: /index.html

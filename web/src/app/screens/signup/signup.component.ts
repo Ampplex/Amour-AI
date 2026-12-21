@@ -1,7 +1,7 @@
-import { Component, inject } from '@angular/core';
+import { Component, OnInit, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Router, RouterLink } from '@angular/router';
+import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { AmourLogoComponent } from '../../components/amour-logo/amour-logo.component';
 import { AuthService } from '../../services/auth.service';
 
@@ -224,9 +224,10 @@ import { AuthService } from '../../services/auth.service';
     }
   `]
 })
-export class SignupScreenComponent {
+export class SignupScreenComponent implements OnInit {
   private authService = inject(AuthService);
   private router = inject(Router);
+  private route = inject(ActivatedRoute);
 
   name = '';
   email = '';
@@ -235,6 +236,13 @@ export class SignupScreenComponent {
   loading = false;
   error: string | null = null;
   stepVerification = false;
+
+  ngOnInit(): void {
+    const prefillEmail = this.route.snapshot.queryParamMap.get('email');
+    if (prefillEmail) {
+      this.email = prefillEmail;
+    }
+  }
 
   async handleSignup(): Promise<void> {
     this.error = null;

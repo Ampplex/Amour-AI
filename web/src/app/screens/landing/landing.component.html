@@ -1,0 +1,589 @@
+<div class="landing-shell">
+  <!-- 1 & 2. HEADER + HERO -->
+  <section class="hero-stage" aria-labelledby="hero-heading">
+    <img
+      src="assets/hero-scene.jpg"
+      alt="Futuristic Tokyo and Seoul twilight glass sky-lounge overlooking a misty neon skyline"
+      width="1600"
+      height="900"
+      fetchpriority="high"
+      loading="eager"
+      class="hero-backdrop"
+    />
+    <div class="hero-iridescent-wash" aria-hidden="true"></div>
+    <div class="hero-scrim" aria-hidden="true"></div>
+
+    <div class="hero-frame" [class.is-loading]="introActive()">
+      <svg class="frame-trace-svg" viewBox="0 0 1200 720" preserveAspectRatio="none" aria-hidden="true">
+        <rect
+          x="1"
+          y="1"
+          width="1198"
+          height="718"
+          rx="26"
+          ry="26"
+          pathLength="100"
+          class="frame-trace-rect"
+          [style.--progress]="loadPercent()"
+        />
+      </svg>
+
+      <header class="hero-header">
+        <a routerLink="/" class="brand-link" aria-label="Closi AI Home">
+          <app-amour-logo [size]="136" [showText]="true" [animated]="false"></app-amour-logo>
+        </a>
+
+        <nav class="header-nav" aria-label="Primary navigation">
+          <a href="#personas" class="nav-link">Personas</a>
+          <a href="#capabilities" class="nav-link">Capabilities</a>
+          <a href="#how-it-works" class="nav-link">How It Works</a>
+          <a href="#faq" class="nav-link">FAQ</a>
+        </nav>
+
+        <div class="header-actions">
+          <a [routerLink]="openAppDestination()" class="pill-btn pill-accent header-cta">
+            {{ isLoggedIn() ? 'Open App' : 'Launch Web' }}
+          </a>
+        </div>
+      </header>
+
+      @if (introActive()) {
+        <div class="intro-hud">
+          <span class="mono intro-tag">CLOSI.ONLINE // NEURAL VAULT</span>
+          <div class="intro-bottom">
+            <span class="intro-percent">{{ loadPercent() }}%</span>
+            <button type="button" class="intro-skip" (click)="skipIntro()">Skip</button>
+          </div>
+        </div>
+      }
+
+      <div class="hero-content" [class.is-veiled]="introActive()">
+        <div class="hero-copy">
+          <p class="mono locale-eyebrow">東京 · 서울 // ZERO-KNOWLEDGE AI COMPANIONS</p>
+          <h1 id="hero-heading" class="hero-title">
+            Companions<br />
+            That Remember<br />
+            Everything.
+          </h1>
+          <div class="hero-bottom-meta">
+            <div class="hero-sub-actions">
+              <p class="hero-subhead">
+                Lifelike anime personas with persistent graph memory and device-locked AES-256 encryption.
+              </p>
+              <div class="pill-wrap">
+                <a [routerLink]="isLoggedIn() ? '/tabs/home' : '/signup'" class="pill-btn pill-accent">
+                  Start Chatting Free
+                </a>
+                <a href="#personas" class="pill-btn pill-ghost">
+                  Explore Personas
+                </a>
+              </div>
+            </div>
+
+            <div class="hero-rating" aria-label="Platform highlights">
+              <div class="rating-row">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="#F43F5E" aria-hidden="true">
+                  <path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z" />
+                </svg>
+                <span class="rating-score">4.8</span>
+              </div>
+              <span class="rating-caption">Android &amp; Web · AES-256-GCM</span>
+            </div>
+          </div>
+        </div>
+
+        <aside class="hero-card" aria-label="Featured AI persona preview">
+          <div class="card-top row-between">
+            <div>
+              <span class="mono card-jpkr">{{ activeHeroPersona().jpKrTag }} · Concept Persona</span>
+              <h2 class="card-title">{{ activeHeroPersona().name }}</h2>
+              <p class="card-subtitle">{{ activeHeroPersona().role }}</p>
+            </div>
+            <div class="card-controls">
+              <img
+                [src]="activeHeroPersona().image"
+                [alt]="activeHeroPersona().name"
+                width="640"
+                height="640"
+                class="card-thumb"
+              />
+              <button
+                type="button"
+                class="cycle-btn"
+                (click)="cycleHeroPersona()"
+                aria-label="Switch featured companion"
+                title="Switch companion"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <path d="M21 12a9 9 0 0 0-15.5-6.36L3 8m0 0V3m0 5h5M3 12a9 9 0 0 0 15.5 6.36L21 16m0 0v5m0-5h-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="card-selectors">
+            <button type="button" class="selector-box" (click)="cycleTone()" aria-label="Cycle conversation tone">
+              <span class="selector-label">Tone</span>
+              <span class="selector-val">{{ activeTone() }}</span>
+            </button>
+            <button type="button" class="selector-box" (click)="cycleReplyStyle()" aria-label="Cycle reply length">
+              <span class="selector-label">Reply</span>
+              <span class="selector-val">{{ activeReplyStyle() }}</span>
+            </button>
+          </div>
+
+          <div class="card-specs">
+            <div>
+              <span class="spec-label">Encryption</span>
+              <span class="spec-val">AES-256 Device Key</span>
+            </div>
+            <div>
+              <span class="spec-label">Memory</span>
+              <span class="spec-val">Persistent Graph</span>
+            </div>
+          </div>
+
+          <p class="card-opener">
+            <span class="opener-action">{{ activeHeroPersona().action }}</span>
+            <span class="opener-quote">{{ activeHeroPersona().dialogue }}</span>
+          </p>
+
+          <div class="row-between">
+            <div>
+              <span class="price-big">Free</span>
+              <span class="price-sub"> / Web &amp; Android</span>
+            </div>
+            <span class="audience-note">18+ Private Mode</span>
+          </div>
+
+          <a [routerLink]="openAppDestination()" class="pill-btn pill-accent card-cta">
+            Chat with {{ activeHeroPersona().firstName }}
+          </a>
+        </aside>
+      </div>
+
+      <div class="row-between">
+        <a href="#proof" class="scroll-badge" aria-label="Scroll to architecture proof">
+          <svg viewBox="0 0 100 100" width="76" height="76" class="scroll-ring" aria-hidden="true">
+            <defs>
+              <path id="scrollCirclePath" d="M 50, 50 m -36, 0 a 36,36 0 1,1 72,0 a 36,36 0 1,1 -72,0" />
+            </defs>
+            <text fill="rgba(255,255,255,0.68)" font-size="9.5" letter-spacing="2.4">
+              <textPath href="#scrollCirclePath">SCROLL · CLOSI.ONLINE · EXPLORE · </textPath>
+            </text>
+          </svg>
+          <span class="scroll-arrow" aria-hidden="true">↓</span>
+        </a>
+        <button type="button" class="mono replay-btn" (click)="playIntroSequence()">
+          Replay Intro
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <main>
+    <!-- 3. EARLY PROOF -->
+    <section id="proof" class="dark-band is-surface proof-band" aria-label="Platform verification metrics">
+      <div class="editorial-container">
+        <div class="grid-auto">
+          <div class="stack">
+            <span class="mono mono-label">01 // CRYPTO</span>
+            <strong class="proof-value">AES-256-GCM</strong>
+            <span class="proof-desc">Client-held device keys in Android Keystore, iOS Keychain &amp; Web Crypto</span>
+          </div>
+          <div class="stack">
+            <span class="mono mono-label">02 // RECALL</span>
+            <strong class="proof-value">Reeve Graph</strong>
+            <span class="proof-desc">Temporal bucketing &amp; semantic episodic memory across sessions</span>
+          </div>
+          <div class="stack">
+            <span class="mono mono-label">03 // CONTINUITY</span>
+            <strong class="proof-value">Amour → Closi</strong>
+            <span class="proof-desc">Seamless Play Store transition preserving chats, personas, and keys</span>
+          </div>
+          <div class="stack">
+            <span class="mono mono-label">04 // SYNC</span>
+            <strong class="proof-value">Android + Web</strong>
+            <span class="proof-desc">Shared account sync across Google Play &amp; closi.online</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CONCEPT ANIME PERSONA GALLERY -->
+    <section id="personas" class="dark-band" aria-labelledby="personas-heading">
+      <div class="editorial-container">
+        <div class="section-head">
+          <div>
+            <p class="mono mono-label">CONCEPT ANIME PERSONAS // NEO-TOKYO &amp; SEOUL VIBES</p>
+            <h2 id="personas-heading" class="section-heading">
+              Crafted with atmosphere.<br />Built for continuity.
+            </h2>
+          </div>
+          <div class="pill-wrap" role="group" aria-label="Filter persona archetypes">
+            @for (cat of categories; track cat) {
+              <button
+                type="button"
+                class="pill-btn filter-pill"
+                [class.is-active]="activeCategory() === cat"
+                [attr.aria-pressed]="activeCategory() === cat"
+                (click)="setCategory(cat)"
+              >
+                {{ cat }}
+              </button>
+            }
+          </div>
+        </div>
+
+        <div class="grid-auto">
+          @for (item of filteredPersonas(); track item.id) {
+            <article class="persona-tile">
+              <div class="persona-media" [style.--persona-accent]="item.accent">
+                <img
+                  [src]="item.image"
+                  [alt]="item.name + ' — AI generated anime concept portrait'"
+                  width="640"
+                  height="640"
+                  loading="lazy"
+                />
+                <span class="mono concept-tag">Concept AI Art</span>
+              </div>
+              <div class="persona-body stack">
+                <div class="row-between">
+                  <span class="mono mono-label">{{ item.jpKrTag }}</span>
+                  <span class="persona-cat">{{ item.category }}</span>
+                </div>
+                <h3 class="persona-name">{{ item.name }}</h3>
+                <p class="persona-role">{{ item.role }}</p>
+                <p class="persona-dialogue">
+                  <em>{{ item.action }}</em> {{ item.dialogue }}
+                </p>
+                <div class="persona-footer row-between">
+                  <span class="persona-note">{{ item.sampleReply }}</span>
+                  <a [routerLink]="openAppDestination()" class="pill-btn pill-ghost persona-cta">
+                    Chat
+                  </a>
+                </div>
+              </div>
+            </article>
+          }
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. CORE CAPABILITIES -->
+    <section id="capabilities" class="dark-band is-surface" aria-labelledby="cap-heading">
+      <div class="editorial-container">
+        <div class="section-intro">
+          <p class="mono mono-label">CORE CAPABILITIES // PRODUCT EVIDENCE</p>
+          <h2 id="cap-heading" class="section-heading">
+            Built to feel alive,<br />engineered to stay yours.
+          </h2>
+        </div>
+
+        <div class="alt-block">
+          <div>
+            <span class="mono mono-label">01 // MEMORY &amp; EMOTION</span>
+            <h3 class="alt-title">End 10-message amnesia for good.</h3>
+            <p class="alt-text">
+              Generic AI bots forget promises as soon as a prompt window shifts. Closi pairs Temporal Bucketing with an episodic graph so companions recall shared lore, hold emotional tension across turns, and let you switch reply variants cleanly.
+            </p>
+            <ul class="alt-list">
+              <li>Differentiated italic <code>*action*</code> and bright <code>"dialogue"</code> formatting</li>
+              <li>Response regeneration with variant switching (<code>&lt; 1/3 &gt;</code>) and inline editing</li>
+              <li>Adaptive reply lengths: Concise, Balanced, or Narrative</li>
+            </ul>
+          </div>
+          <div class="ui-proof-frame" aria-label="Closi AI chat interface mockup">
+            <div class="mono proof-bar row-between">
+              <span>Closi Chat UI · Real Format</span>
+              <span class="proof-badge">enc:v2:zk</span>
+            </div>
+            <div class="stack">
+              <div class="msg-user">You remember what I promised last week?</div>
+              <div class="msg-bot">
+                <p class="msg-action">*leans against the rain-blurred glass, a faint smile catching the neon glare*</p>
+                <p>"Rain on Friday night by the bridge. I didn't forget—I kept the night clear."</p>
+                <div class="mono msg-controls">
+                  <span>&lt; 2 / 3 &gt;</span>
+                  <span>Balanced</span>
+                  <span>Memory Recalled</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="security" class="alt-block">
+          <div class="ui-proof-frame" aria-label="Closi Memory Security Vault mockup">
+            <div class="mono proof-bar row-between">
+              <span>Memory Security Vault · Device-Locked</span>
+              <span class="proof-badge">256-BIT KEY</span>
+            </div>
+            <div class="stack">
+              <div class="vault-words">
+                <span>01 velvet</span><span>02 harbor</span><span>03 prism</span><span>04 lantern</span>
+                <span>05 cedar</span><span>06 signal</span><span>07 winter</span><span>08 orbit</span>
+                <span>09 slate</span><span>10 echo</span><span>11 amber</span><span>12 pulse</span>
+              </div>
+              <p class="vault-cipher">
+                Ciphertext stored: <code>enc:v2:zk:m8K2xQp9...</code>
+              </p>
+            </div>
+          </div>
+          <div>
+            <span class="mono mono-label">02 // ZERO-KNOWLEDGE VAULT</span>
+            <h3 class="alt-title">Your chats never sit readable on cloud servers.</h3>
+            <p class="alt-text">
+              Most companion platforms store plain transcripts in cloud logs. Closi generates a 256-bit key directly in Android Keystore, iOS Keychain, or Web Crypto so only your device can unlock memory graphs—backed up optionally with a 12-word phrase.
+            </p>
+            <ul class="alt-list">
+              <li>Client-managed AES-256-GCM encryption (<code>X-Memory-User-Key</code>)</li>
+              <li>2,000-iteration client key derivation for your 12-word backup</li>
+              <li>One-tap full account &amp; Neo4j memory erasure anytime</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="alt-block">
+          <div>
+            <span class="mono mono-label">03 // CLOSI STUDIO</span>
+            <h3 class="alt-title">Go beyond flat text prompt boxes.</h3>
+            <p class="alt-text">
+              Closi Studio guides you through four focused stages—portrait upload to S3, custom aura borders, AI Spark assistance for openings and backstory, and optional public publishing with a shareable <code>closi.online/p/</code> link.
+            </p>
+            <div class="studio-cta-wrap">
+              <a [routerLink]="isLoggedIn() ? '/tabs/create' : '/signup'" class="pill-btn pill-accent">
+                Open Closi Studio
+              </a>
+            </div>
+          </div>
+          <div class="ui-proof-frame" aria-label="Closi Studio pipeline preview">
+            <div class="mono proof-bar row-between">
+              <span>Closi Studio · 4-Stage Pipeline</span>
+              <span class="proof-badge">STUDIO</span>
+            </div>
+            <div class="stack">
+              <div class="pill-wrap">
+                <span class="studio-pill">1. Portal</span>
+                <span class="studio-pill">2. Visuals</span>
+                <span class="studio-pill is-on">3. Mind &amp; Voice</span>
+                <span class="studio-pill">4. Launch</span>
+              </div>
+              <div class="pill-wrap" aria-label="Studio border palette options">
+                <span class="swatch" style="background: #F43F5E" title="Crimson"></span>
+                <span class="swatch" style="background: #8B5CF6" title="Violet"></span>
+                <span class="swatch" style="background: #10B981" title="Emerald"></span>
+                <span class="swatch" style="background: #F59E0B" title="Amber"></span>
+                <span class="swatch" style="background: #3B82F6" title="Sapphire"></span>
+              </div>
+              <p class="studio-hint">AI Spark drafts character identity, *opening scene*, and shared lore in one click.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="alt-block">
+          <div class="ui-proof-frame" aria-label="Android and Web synchronization preview">
+            <div class="mono proof-bar row-between">
+              <span>Cross-Platform Identity · api.closi.online</span>
+              <span class="proof-badge">SYNCED</span>
+            </div>
+            <div class="stack">
+              <div class="sync-row">
+                <span>Android (Google Play)</span>
+                <code>com.amour.chat → Closi AI</code>
+              </div>
+              <div class="sync-row">
+                <span>Web App</span>
+                <code>https://closi.online</code>
+              </div>
+              <div class="sync-row">
+                <span>API &amp; Key Recovery</span>
+                <code>https://api.closi.online</code>
+              </div>
+            </div>
+          </div>
+          <div>
+            <span class="mono mono-label">04 // ANDROID + WEB CONTINUITY</span>
+            <h3 class="alt-title">Switch phones or browsers without starting over.</h3>
+            <p class="alt-text">
+              Upgrading from Amour AI on Google Play or continuing late-night conversations on desktop shouldn't wipe your world. Closi preserves your package identity, active session, and encrypted recovery blob across Android and <code>closi.online</code>.
+            </p>
+            <ul class="alt-list">
+              <li>Zero-downtime update path for existing Play Store users</li>
+              <li>Same Neo4j episodic graph and roster synced across devices</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. HOW IT WORKS -->
+    <section id="how-it-works" class="dark-band steps-band" aria-labelledby="steps-heading">
+      <div class="editorial-container">
+        <p class="mono mono-label">HOW IT WORKS // 60 SECONDS TO START</p>
+        <h2 id="steps-heading" class="section-heading">Three steps. Zero friction.</h2>
+
+        <div class="steps-grid grid-auto">
+          <div class="step-card stack">
+            <span class="mono step-num">01</span>
+            <h3 class="step-title">Pick or Forge</h3>
+            <p class="step-desc">Choose a community anime companion or build a custom persona in Closi Studio.</p>
+          </div>
+          <div class="step-card stack">
+            <span class="mono step-num">02</span>
+            <h3 class="step-title">Seal Your Key</h3>
+            <p class="step-desc">Closi creates your 256-bit device key automatically; back it up with 12 words to roam devices.</p>
+          </div>
+          <div class="step-card stack">
+            <span class="mono step-num">03</span>
+            <h3 class="step-title">Continue Anywhere</h3>
+            <p class="step-desc">Chat seamlessly across Android and closi.online with full memory recall and variant switching.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. HONEST COMPARISON + FAQ -->
+    <section id="faq" class="dark-band is-surface faq-band" aria-labelledby="faq-heading">
+      <div class="editorial-container">
+        <div class="fit-grid grid-auto">
+          <div>
+            <p class="mono mono-label">HONEST FIT // WHEN TO USE CLOSI</p>
+            <h2 class="fit-title">Built for you if</h2>
+            <ul class="fit-list">
+              <li>You want companion roleplay that remembers earlier conversations</li>
+              <li>You care about device-locked AES-256 zero-knowledge encryption</li>
+              <li>You like crafting anime characters with distinct voices and borders</li>
+              <li>You move between Android and desktop web under one account</li>
+            </ul>
+          </div>
+          <div class="fit-muted">
+            <p class="mono mono-label">WHEN NOT TO USE CLOSI</p>
+            <h2 class="fit-title">Skip Closi if</h2>
+            <ul class="fit-list">
+              <li>You want a coding IDE agent, spreadsheet assistant, or enterprise CRM bot</li>
+              <li>You expect server admins to recover lost chats without your 12-word phrase</li>
+              <li>You are under 18 (Closi AI is strictly 18+)</li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="faq-block">
+          <p class="mono mono-label">FREQUENT QUESTIONS // FAQ</p>
+          <h2 id="faq-heading" class="section-heading">Clear answers before you join.</h2>
+
+          <div class="faq-list">
+            <details name="closi-faq" open>
+              <summary>What happened to Amour AI? Will I lose my chats or personas?</summary>
+              <p>
+                Amour AI is now <strong>Closi AI</strong>. The Play Store package (<code>com.amour.chat</code>), your account, your personas, and your device encryption keys remain intact so updating preserves your threads and memories smoothly.
+              </p>
+            </details>
+            <details name="closi-faq">
+              <summary>How does zero-knowledge memory security work?</summary>
+              <p>
+                Your 256-bit key is generated and stored on your device (Android Keystore, iOS Keychain, or browser Web Crypto). Memories and chats are encrypted client-side before persistence, and only you hold the 12-word phrase needed to unlock them on another device.
+              </p>
+            </details>
+            <details name="closi-faq">
+              <summary>Can I switch between the Android app and closi.online?</summary>
+              <p>
+                Yes. Both Android and <code>closi.online</code> connect to the same backend (<code>api.closi.online</code>). Enter your 12-word recovery phrase once in Memory Security to decrypt synced memories on a second device.
+              </p>
+            </details>
+            <details name="closi-faq">
+              <summary>How do I delete my account and AI memory graph?</summary>
+              <p>
+                Delete anytime inside Profile → Delete Account or at
+                <a href="https://api.closi.online/delete-account/" target="_blank" rel="noopener">api.closi.online/delete-account/</a>, which permanently purges your user record, chat logs, and Neo4j memory nodes.
+              </p>
+            </details>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. CONVERSION CAPTURE -->
+    <section class="dark-band" aria-labelledby="cta-heading">
+      <div class="editorial-container cta-wrap">
+        <div>
+          <p class="mono mono-label">ENTER CLOSI // WEB &amp; GOOGLE PLAY</p>
+          <h2 id="cta-heading" class="cta-title">
+            Start a story that<br />never resets.
+          </h2>
+          <p class="cta-sub">
+            Create your free account in under a minute on Web, or continue on Android.
+          </p>
+        </div>
+
+        <form class="stack" (ngSubmit)="handleQuickStart()" novalidate>
+          <label for="quick-email" class="capture-label">Email address (optional quick-start)</label>
+          <div class="pill-wrap">
+            <input
+              id="quick-email"
+              type="email"
+              name="email"
+              inputmode="email"
+              autocomplete="email"
+              [(ngModel)]="quickEmail"
+              placeholder="you@example.com"
+              class="capture-input"
+            />
+            <button type="submit" class="pill-btn pill-accent">
+              Create Free Account
+            </button>
+          </div>
+          @if (emailError) {
+            <p class="capture-error" role="alert">{{ emailError }}</p>
+          }
+          <div class="pill-wrap">
+            <a [routerLink]="openAppDestination()" class="text-link">
+              {{ isLoggedIn() ? 'Open Web Dashboard →' : 'Already have an account? Sign in →' }}
+            </a>
+            <a
+              href="https://play.google.com/store/apps/details?id=com.amour.chat"
+              target="_blank"
+              rel="noopener"
+              class="text-link"
+            >
+              Google Play (Android) →
+            </a>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <footer class="dark-band site-footer">
+    <div class="editorial-container grid-auto">
+      <div>
+        <app-amour-logo [size]="140" [showText]="true" [animated]="false"></app-amour-logo>
+        <p class="footer-meta">
+          東京 · 서울 · Web<br />
+          Closi AI (com.amour.chat) · Built by Ampplex<br />
+          &copy; 2026 Closi AI. Zero-knowledge personal companions.
+        </p>
+      </div>
+
+      <div class="footer-col">
+        <h3 class="footer-heading">Platform</h3>
+        <ul>
+          <li><a [routerLink]="openAppDestination()">Open Web App</a></li>
+          <li><a routerLink="/signup">Create Account</a></li>
+          <li><a [routerLink]="isLoggedIn() ? '/tabs/create' : '/login'">Closi Studio</a></li>
+          <li><a href="https://play.google.com/store/apps/details?id=com.amour.chat" target="_blank" rel="noopener">Google Play App</a></li>
+        </ul>
+      </div>
+
+      <div class="footer-col">
+        <h3 class="footer-heading">Trust &amp; Legal</h3>
+        <ul>
+          <li><a href="https://api.closi.online/privacy/" target="_blank" rel="noopener">Privacy Policy</a></li>
+          <li><a href="https://api.closi.online/delete-account/" target="_blank" rel="noopener">Account &amp; Data Deletion</a></li>
+          <li><a href="mailto:support@closi.online">support@closi.online</a></li>
+        </ul>
+      </div>
+    </div>
+  </footer>
+</div>

@@ -1,31 +1,67 @@
 import { Routes } from '@angular/router';
-import { StartScreenComponent } from './screens/start/start.component';
-import { LoginScreenComponent } from './screens/login/login.component';
-import { SignupScreenComponent } from './screens/signup/signup.component';
-import { ForgotPasswordScreenComponent } from './screens/forgot-password/forgot-password.component';
-import { TabsShellComponent } from './screens/tabs-shell/tabs-shell.component';
-import { HomeScreenComponent } from './screens/tabs/home/home.component';
-import { PersonasScreenComponent } from './screens/tabs/personas/personas.component';
-import { ChatsScreenComponent } from './screens/tabs/chats/chats.component';
-import { CreateScreenComponent } from './screens/tabs/create/create.component';
-import { ProfileScreenComponent } from './screens/tabs/profile/profile.component';
+import { LandingScreenComponent } from './screens/landing/landing.component';
 
 export const routes: Routes = [
-  { path: '', component: StartScreenComponent },
-  { path: 'login', component: LoginScreenComponent },
-  { path: 'signup', component: SignupScreenComponent },
-  { path: 'forgot-password', component: ForgotPasswordScreenComponent },
+  { path: '', component: LandingScreenComponent },
+  {
+    path: 'app',
+    loadComponent: () =>
+      import('./screens/start/start.component').then((m) => m.StartScreenComponent),
+  },
+  { path: 'p/:id', redirectTo: '/tabs/home', pathMatch: 'full' },
+  {
+    path: 'login',
+    loadComponent: () =>
+      import('./screens/login/login.component').then((m) => m.LoginScreenComponent),
+  },
+  {
+    path: 'signup',
+    loadComponent: () =>
+      import('./screens/signup/signup.component').then((m) => m.SignupScreenComponent),
+  },
+  {
+    path: 'forgot-password',
+    loadComponent: () =>
+      import('./screens/forgot-password/forgot-password.component').then(
+        (m) => m.ForgotPasswordScreenComponent
+      ),
+  },
   {
     path: 'tabs',
-    component: TabsShellComponent,
+    loadComponent: () =>
+      import('./screens/tabs-shell/tabs-shell.component').then((m) => m.TabsShellComponent),
     children: [
       { path: '', redirectTo: 'home', pathMatch: 'full' },
-      { path: 'home', component: HomeScreenComponent },
-      { path: 'personas', component: PersonasScreenComponent },
-      { path: 'chats', component: ChatsScreenComponent },
-      { path: 'create', component: CreateScreenComponent },
-      { path: 'profile', component: ProfileScreenComponent },
-    ]
+      {
+        path: 'home',
+        loadComponent: () =>
+          import('./screens/tabs/home/home.component').then((m) => m.HomeScreenComponent),
+      },
+      {
+        path: 'personas',
+        loadComponent: () =>
+          import('./screens/tabs/personas/personas.component').then(
+            (m) => m.PersonasScreenComponent
+          ),
+      },
+      {
+        path: 'chats',
+        loadComponent: () =>
+          import('./screens/tabs/chats/chats.component').then((m) => m.ChatsScreenComponent),
+      },
+      {
+        path: 'create',
+        loadComponent: () =>
+          import('./screens/tabs/create/create.component').then((m) => m.CreateScreenComponent),
+      },
+      {
+        path: 'profile',
+        loadComponent: () =>
+          import('./screens/tabs/profile/profile.component').then(
+            (m) => m.ProfileScreenComponent
+          ),
+      },
+    ],
   },
-  { path: '**', redirectTo: '' }
+  { path: '**', redirectTo: '' },
 ];
