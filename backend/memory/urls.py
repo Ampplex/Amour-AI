@@ -17,6 +17,10 @@ from .views import (
     UserConversationsListView,
     ContentReportView,
     PersonaTagListView,
+    ResponseStylesView,
+    PersonaResponseStyleUpdateView,
+    CustomResponseStyleView,
+    CustomResponseStyleDetailView,
 )
 
 urlpatterns = [
@@ -32,6 +36,10 @@ urlpatterns = [
     path("generate-persona/", GenerateAvatarPersonaView.as_view(), name="generate-avatar-persona"),
     path("personas/", PersonaListCreateView.as_view(), name="persona-list-create"),
     path("tags/", PersonaTagListView.as_view(), name="persona-tag-list"),
+    path("response-styles/", ResponseStylesView.as_view(), name="response-styles-list"),
+    path("response-styles/custom/", CustomResponseStyleView.as_view(), name="custom-response-style-create"),
+    path("response-styles/custom/<uuid:style_id>/", CustomResponseStyleDetailView.as_view(), name="custom-response-style-detail"),
+    path("personas/<str:persona_id>/response-style/", PersonaResponseStyleUpdateView.as_view(), name="persona-response-style-update"),
     path("personas/<uuid:persona_id>/", PersonaDetailView.as_view(), name="persona-detail"),
     path("personas/<uuid:persona_id>/like/", PersonaLikeToggleView.as_view(), name="persona-like"),
     path("publishers/<str:handle>/follow/", PublisherFollowToggleView.as_view(), name="publisher-follow"),

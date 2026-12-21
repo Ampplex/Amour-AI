@@ -271,6 +271,32 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertIn(f'"{long_dir[:240]}"', regen_prompt)
         self.assertNotIn("a" * 241, regen_prompt)
 
+    def test_response_style_unspecified_is_zero_diff_and_preset_sits_in_static_prefix(self):
+        base_prompt = self._build_sample(response_style="unspecified")
+        self.assertNotIn("--- RESPONSE STYLE", base_prompt)
+        self.assertEqual(base_prompt, self._build_sample())
+
+        # Preset sits BEFORE --- CONVERSATION CONTEXT --- (KV-cache prefix) and avoids silence/quiet leaks
+        for slug in ("roleplay", "romance", "casual", "flirty", "snappy"):
+            styled = self._build_sample(response_style=slug, is_autonomous_continue=True)
+            prefix, rest = styled.split("--- CONVERSATION CONTEXT ---")
+            self.assertIn("--- RESPONSE STYLE (", prefix)
+            self.assertNotIn("--- RESPONSE STYLE (", rest)
+            self.assertNotIn("quiet", styled.lower().split("--- response style (")[1].split("--- conversation context ---")[0])
+            self.assertNotIn("silence", styled.lower().split("--- response style (")[1].split("--- conversation context ---")[0])
+            self.assertNotIn("chai", styled.lower())
+
+        custom_prompt = self._build_sample(
+            response_style="custom",
+            custom_style_instruction='  dry   "deadpan" \n humor  ' + ("x" * 300),
+        )
+        prefix, rest = custom_prompt.split("--- CONVERSATION CONTEXT ---")
+        self.assertIn("--- RESPONSE STYLE (CUSTOM) ---", prefix)
+        self.assertIn("dry 'deadpan' humor", prefix)
+        self.assertIn("Never mention, quote, or break character", prefix)
+        self.assertNotIn("--- RESPONSE STYLE", rest)
+        self.assertNotIn("x" * 240, prefix)
+
 
 class ToneTrackerParsingTests(SimpleTestCase):
     def test_extract_tone_label_handles_wrapped_and_punctuated_outputs(self):
@@ -1234,3 +1260,29 @@ class GeneratorAndClientTests(SimpleTestCase):
 
         stored_text = mock_store.call_args[0][0]
         self.assertNotIn("be more sarcastic", stored_text)
+
+    @patch("response_generator.generator.retrieve_context_for_user", return_value="")
+    @patch("response_generator.generator.call_llm", return_value=("*I smirk.* Sharp.", "test-model"))
+    def test_generate_companion_reply_applies_response_style_token_bounds(self, mock_call_llm, _mock_retrieve):
+        for style in ("casual", "snappy"):
+            res = generate_companion_reply(
+                message="Hey",
+                namespace="ns-style",
+                reply_length="long",
+                response_style=style,
+                persist_exchange_to_memory=False,
+            )
+            self.assertTrue(res["success"])
+            self.assertEqual(res["response_style"], style)
+            self.assertEqual(mock_call_llm.call_args.kwargs["max_tokens"], 360)
+
+        res_rp = generate_companion_reply(
+            message="Hey",
+            namespace="ns-style",
+            reply_length="short",
+            response_style="roleplay",
+            persist_exchange_to_memory=False,
+        )
+        self.assertTrue(res_rp["success"])
+        self.assertEqual(res_rp["response_style"], "roleplay")
+        self.assertEqual(mock_call_llm.call_args.kwargs["max_tokens"], 768)

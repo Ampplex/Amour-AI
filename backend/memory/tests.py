@@ -1008,3 +1008,105 @@ class PersonaTaggingTests(TestCase):
         )
         self.assertEqual(tag_res.status_code, 200)
         mock_assign.assert_called_once()
+
+
+class ResponseStyleLifecycleTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.user_id = "style-user-1"
+        self.persona_a = "persona-a-style"
+        self.persona_b = "persona-b-style"
+
+    def test_list_lock_per_session_and_fallback_after_custom_delete(self):
+        from memory.models import PersonaRelationshipState, UserResponseStyle
+
+        init_res = self.client.get(f"/api/memory/response-styles/?persona_id={self.persona_a}&user_id={self.user_id}")
+        self.assertEqual(init_res.status_code, 200)
+        slugs = [p["slug"] for p in init_res.json()["presets"]]
+        self.assertEqual(slugs, ["unspecified", "roleplay", "romance", "casual", "flirty", "snappy"])
+        self.assertEqual(init_res.json()["active_style"]["style"], "unspecified")
+
+        # Create custom style
+        create_res = self.client.post(
+            "/api/memory/response-styles/custom/",
+            data=json.dumps({
+                "user_id": self.user_id,
+                "name": "Noir Detective",
+                "description": "Moody monologue vibe",
+                "instruction": 'Speak like a "1940s" noir detective.\nShort dry sentences.',
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(create_res.status_code, 201)
+        custom_id = create_res.json()["id"]
+        self.assertEqual(create_res.json()["instruction"], "Speak like a '1940s' noir detective. Short dry sentences.")
+
+        # Lock custom style on persona_a and snappy on persona_b (independent per session)
+        patch_a = self.client.patch(
+            f"/api/memory/personas/{self.persona_a}/response-style/",
+            data=json.dumps({"user_id": self.user_id, "response_style": "custom", "custom_style_id": custom_id}),
+            content_type="application/json",
+        )
+        self.assertEqual(patch_a.status_code, 200)
+        self.assertEqual(patch_a.json()["response_style"], "custom")
+        self.assertEqual(patch_a.json()["custom_style_id"], custom_id)
+
+        patch_b = self.client.patch(
+            f"/api/memory/personas/{self.persona_b}/response-style/",
+            data=json.dumps({"user_id": self.user_id, "response_style": "snappy"}),
+            content_type="application/json",
+        )
+        self.assertEqual(patch_b.status_code, 200)
+
+        # Chat GET reflects locked style per persona
+        chat_a = self.client.get(f"/api/memory/chat/?persona_id={self.persona_a}&user_id={self.user_id}").json()
+        chat_b = self.client.get(f"/api/memory/chat/?persona_id={self.persona_b}&user_id={self.user_id}").json()
+        self.assertEqual(chat_a["response_style"], "custom")
+        self.assertEqual(chat_a["custom_style_name"], "Noir Detective")
+        self.assertEqual(chat_b["response_style"], "snappy")
+
+        # Chat POST forwards locked style into generate_companion_reply
+        with (
+            patch("memory.views.store_memory_for_user"),
+            patch("memory.views.generate_companion_reply") as mock_gen,
+        ):
+            mock_gen.return_value = {
+                "success": True,
+                "reply": "Rain hits the blind.",
+                "conflict_stage": 0,
+                "story_tone": "default",
+                "response_style": "custom",
+                "context": "",
+                "model": "test-model",
+            }
+            send_res = self.client.post(
+                "/api/memory/chat/",
+                data=json.dumps({"message": "Hey", "user_id": self.user_id, "persona_id": self.persona_a}),
+                content_type="application/json",
+            )
+            self.assertEqual(send_res.status_code, 200)
+            self.assertEqual(mock_gen.call_args.kwargs["response_style"], "custom")
+            self.assertIn("1940s", mock_gen.call_args.kwargs["custom_style_instruction"])
+
+        # Deleting locked custom style resets persona_a cleanly to unspecified
+        del_res = self.client.delete(f"/api/memory/response-styles/custom/{custom_id}/?user_id={self.user_id}")
+        self.assertEqual(del_res.status_code, 200)
+        rel_a = PersonaRelationshipState.objects.get(user_identifier=self.user_id, persona_identifier=self.persona_a)
+        self.assertEqual(rel_a.response_style, "unspecified")
+        self.assertIsNone(rel_a.custom_response_style)
+
+        # Cap check: max 10 custom styles per user
+        for i in range(10):
+            r = self.client.post(
+                "/api/memory/response-styles/custom/",
+                data=json.dumps({"user_id": self.user_id, "name": f"S{i}", "instruction": f"Rule {i}"}),
+                content_type="application/json",
+            )
+            self.assertEqual(r.status_code, 201)
+        overflow = self.client.post(
+            "/api/memory/response-styles/custom/",
+            data=json.dumps({"user_id": self.user_id, "name": "S10", "instruction": "Too many"}),
+            content_type="application/json",
+        )
+        self.assertEqual(overflow.status_code, 400)
+        self.assertEqual(UserResponseStyle.objects.filter(user_identifier=self.user_id).count(), 10)

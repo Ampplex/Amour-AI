@@ -24,8 +24,10 @@ import MarkdownText from './MarkdownText';
 import PersonaDetailModal from './PersonaDetailModal';
 import ImagePreviewModal from './ImagePreviewModal';
 import ReportContentModal, { ReportTarget } from './ReportContentModal';
+import ResponseStyleModal from './ResponseStyleModal';
 import { PersonaItem, getPersonaCustomization } from '../services/personaService';
 import {
+  ActiveResponseStyle,
   ChatHistoryItem,
   CHAT_HISTORY_PAGE_SIZE,
   fetchChatHistory,
@@ -36,6 +38,7 @@ import {
   deleteChatMessage,
   switchChatMessageVariant,
   editBotChatMessage,
+  updatePersonaResponseStyle,
 } from '../services/chatService';
 import { useAuth } from '../context/AuthContext';
 import { showAlert } from '../context/AlertContext';
@@ -343,6 +346,17 @@ function CopyIcon({ size = 14, color = '#FFFFFF' }: { size?: number; color?: str
         stroke={color}
         strokeWidth="2"
       />
+    </Svg>
+  );
+}
+
+function StyleSlidersIcon({ size = 18, color = '#FFFFFF' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path d="M4 7h10M18 7h2M4 12h4M12 12h8M4 17h12M20 17h0" stroke={color} strokeWidth="2.1" strokeLinecap="round" />
+      <Circle cx="16" cy="7" r="2.2" stroke={color} strokeWidth="2" />
+      <Circle cx="10" cy="12" r="2.2" stroke={color} strokeWidth="2" />
+      <Circle cx="18" cy="17" r="2.2" stroke={color} strokeWidth="2" />
     </Svg>
   );
 }
@@ -745,6 +759,12 @@ export default function CompanionChatModal({
   const [historyListKey, setHistoryListKey] = useState<number>(0);
   const [historyPage, setHistoryPage] = useState<number>(1);
   const [isDetailModalOpen, setIsDetailModalOpen] = useState<boolean>(false);
+  const [isStyleModalOpen, setIsStyleModalOpen] = useState<boolean>(false);
+  const [activeStyle, setActiveStyle] = useState<ActiveResponseStyle>({
+    style: 'unspecified',
+    custom_style_id: null,
+    custom_style_name: '',
+  });
   const [isPreviewImageOpen, setIsPreviewImageOpen] = useState<boolean>(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
   const [directionTargetMsgId, setDirectionTargetMsgId] = useState<string | null>(null);
@@ -767,6 +787,7 @@ export default function CompanionChatModal({
   const directionInputRef = useRef<any>(null);
   const regenInFlightRef = useRef<boolean>(false);
   const pendingVariantSwitchRef = useRef<Promise<void> | null>(null);
+  const pendingStyleSwitchRef = useRef<Promise<void> | null>(null);
   const spinAnim = useRef(new Animated.Value(0)).current;
 
   const waitForPendingVariantSwitch = React.useCallback(async () => {
@@ -776,6 +797,54 @@ export default function CompanionChatModal({
       await pending;
     } catch {}
   }, []);
+
+  const waitForPendingStyleSwitch = React.useCallback(async () => {
+    const pending = pendingStyleSwitchRef.current;
+    if (!pending) return;
+    try {
+      await pending;
+    } catch {}
+  }, []);
+
+  const handleSelectResponseStyle = React.useCallback(
+    (next: ActiveResponseStyle) => {
+      const currentPersona = activePersona || persona;
+      if (!currentPersona) return;
+      const prevStyle = activeStyle;
+      setActiveStyle(next);
+
+      const prevPending = pendingStyleSwitchRef.current;
+      const task = (async () => {
+        if (prevPending) {
+          try {
+            await prevPending;
+          } catch {}
+        }
+        try {
+          const uId = await resolveConversationUserId(user?.id);
+          const res = await updatePersonaResponseStyle(
+            currentPersona.id,
+            uId,
+            next.style,
+            next.custom_style_id,
+            user?.token
+          );
+          if (!res.success) {
+            setActiveStyle(prevStyle);
+          }
+        } catch {
+          setActiveStyle(prevStyle);
+        }
+      })();
+      pendingStyleSwitchRef.current = task;
+      task.finally(() => {
+        if (pendingStyleSwitchRef.current === task) {
+          pendingStyleSwitchRef.current = null;
+        }
+      });
+    },
+    [activePersona, persona, activeStyle, user?.id, user?.token]
+  );
 
   const scrollToBottom = React.useCallback((animated: boolean) => {
     const responder = flatListRef.current?.getScrollResponder?.() as
@@ -1182,6 +1251,7 @@ export default function CompanionChatModal({
 
     try {
       await waitForPendingVariantSwitch();
+      await waitForPendingStyleSwitch();
       const conversationUserId = await resolveConversationUserId(user?.id);
       const data = await sendChatMessage(
         {
@@ -1301,6 +1371,7 @@ export default function CompanionChatModal({
     cancelInitialScroll();
     contentHeightRef.current = 0;
     setHistoryLoadError(false);
+    setActiveStyle({ style: 'unspecified', custom_style_id: null, custom_style_name: '' });
 
     let hydratedMessages: ChatMessage[] | null = null;
     const syncUserId = user?.id || resolvedUserIdRef.current;
@@ -1377,6 +1448,13 @@ export default function CompanionChatModal({
         setHasMoreHistory(Boolean(data.has_more));
         setHistoryLoadError(false);
         cacheSyncReadyRef.current = true;
+        if (data.response_style) {
+          setActiveStyle({
+            style: data.response_style,
+            custom_style_id: data.custom_style_id || null,
+            custom_style_name: data.custom_style_name || '',
+          });
+        }
       } else if (!hydratedMessages) {
         setHistoryLoadError(true);
       }
@@ -1558,6 +1636,7 @@ export default function CompanionChatModal({
 
     try {
       await waitForPendingVariantSwitch();
+      await waitForPendingStyleSwitch();
       const conversationUserId = await resolveConversationUserId(user?.id);
       const data = await sendChatMessage(
         {
@@ -1872,6 +1951,26 @@ export default function CompanionChatModal({
               </View>
             </TouchableOpacity>
           </View>
+
+          {/* Locked Response Style Button */}
+          <TouchableOpacity
+            style={[
+              styles.menuBtn,
+              styles.styleHeaderBtn,
+              activeStyle.style !== 'unspecified' && styles.styleHeaderBtnActive,
+            ]}
+            onPress={() => setIsStyleModalOpen(true)}
+            activeOpacity={0.7}
+            hitSlop={{ top: 10, bottom: 10, left: 6, right: 6 }}
+            accessibilityRole="button"
+            accessibilityLabel="Change response style"
+          >
+            <StyleSlidersIcon
+              size={17}
+              color={activeStyle.style !== 'unspecified' ? '#10B981' : '#FFFFFF'}
+            />
+            {activeStyle.style !== 'unspecified' ? <View style={styles.styleActiveDot} /> : null}
+          </TouchableOpacity>
 
           {/* Header Menu Button */}
           <TouchableOpacity
@@ -2330,6 +2429,17 @@ export default function CompanionChatModal({
       </View>
     </Modal>
 
+    {/* Response Style Sheet Modal - Rendered outside parent Modal to prevent Android modal collisions */}
+    <ResponseStyleModal
+      visible={isStyleModalOpen}
+      personaId={currentPersona.id}
+      userId={resolvedUserIdRef.current || user?.id || null}
+      token={user?.token}
+      activeStyle={activeStyle}
+      onSelectStyle={handleSelectResponseStyle}
+      onClose={() => setIsStyleModalOpen(false)}
+    />
+
     {/* Persona Details & Mind Profile Modal - Rendered outside parent Modal to prevent Android nested Modal collisions */}
     <PersonaDetailModal
       visible={isDetailModalOpen}
@@ -2399,6 +2509,24 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     borderWidth: 1,
     borderColor: '#343438',
+  },
+  styleHeaderBtn: {
+    marginRight: 8,
+    position: 'relative',
+  },
+  styleHeaderBtnActive: {
+    borderWidth: 1,
+    borderColor: 'rgba(16, 185, 129, 0.55)',
+    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+  },
+  styleActiveDot: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 6,
+    height: 6,
+    borderRadius: 3,
+    backgroundColor: '#10B981',
   },
   headerProfileCol: {
     flexDirection: 'row',

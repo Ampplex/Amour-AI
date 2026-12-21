@@ -7,17 +7,18 @@ from datetime import datetime, timezone as datetime_timezone
 from zoneinfo import ZoneInfo
 import textwrap
 from django.utils import timezone
+from .response_styles import (
+    MAX_STYLE_INSTRUCTION_CHARS,
+    get_response_style_directive,
+    sanitize_style_instruction,
+)
 
-
-MAX_REGENERATE_DIRECTION_CHARS = 240
+MAX_REGENERATE_DIRECTION_CHARS = MAX_STYLE_INSTRUCTION_CHARS
 
 
 def _clean_regenerate_direction(direction: str | None) -> str:
     """Normalize an OOC regenerate steering note to a single bounded line."""
-    if not direction or not isinstance(direction, str):
-        return ""
-    cleaned = " ".join(direction.split()).replace('"', "'")
-    return cleaned[:MAX_REGENERATE_DIRECTION_CHARS].strip()
+    return sanitize_style_instruction(direction, max_chars=MAX_REGENERATE_DIRECTION_CHARS)
 
 
 def get_bucketed_time_str(client_time: str = None, client_timezone: str = None) -> str:
@@ -234,6 +235,8 @@ def build_roleplay_system_prompt(
     conflict_stage: int = 0,
     started_in_conflict: bool = False,
     regenerate_direction: str = "",
+    response_style: str = "unspecified",
+    custom_style_instruction: str = "",
 ) -> str:
     """
     Build a unified roleplay system prompt ordered for KV-cache efficiency:
@@ -305,6 +308,14 @@ def build_roleplay_system_prompt(
         No gesture recycling: vary your physical posture, interact with the setting, or speak directly instead of repeating the same recent mannerisms or stock lines like "invading your personal space".
         Match pacing to the moment—never pad short banter or quick exchanges into multi-paragraph monologues. Stop cleanly once you have made your move instead of tacking on a trailing question, and never use filler lines like "What do you think?", "How about it?", "Okay?", "What should we do next?", or "What's been on your mind?".""")
     sections.append("\n\n".join([directives_part_1, length_directive, directives_part_2]).strip())
+
+    # Optional locked Response Style (static prefix for KV-cache hits; empty when "unspecified")
+    style_directive = get_response_style_directive(
+        response_style=response_style,
+        custom_style_instruction=custom_style_instruction,
+    )
+    if style_directive:
+        sections.append(style_directive)
 
     # -------------------------------------------------------------------------
     # 2. SEMI-STATIC ANCHOR (30-min KV-cacheable per user & session)

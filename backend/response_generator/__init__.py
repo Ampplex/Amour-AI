@@ -25,6 +25,13 @@ from .tone_tracker import (
     classify_initial_conflict_stage_with_bedrock,
     VALID_TONES,
 )
+from .response_styles import (
+    RESPONSE_STYLE_PRESETS,
+    VALID_RESPONSE_STYLE_SLUGS,
+    get_response_style_directive,
+    list_response_style_presets,
+    sanitize_style_instruction,
+)
 
 __all__ = [
     "generate_companion_reply",
@@ -39,4 +46,9 @@ __all__ = [
     "classify_tone_and_conflict_with_bedrock",
     "classify_initial_conflict_stage_with_bedrock",
     "VALID_TONES",
+    "RESPONSE_STYLE_PRESETS",
+    "VALID_RESPONSE_STYLE_SLUGS",
+    "get_response_style_directive",
+    "list_response_style_presets",
+    "sanitize_style_instruction",
 ]

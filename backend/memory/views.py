@@ -22,7 +22,10 @@ from .reeve_service import (
 from response_generator import (
     generate_companion_reply,
     classify_initial_conflict_stage_with_bedrock,
+    list_response_style_presets,
+    sanitize_style_instruction,
     strip_emojis,
+    VALID_RESPONSE_STYLE_SLUGS,
 )
 
 logger = logging.getLogger(__name__)
@@ -89,7 +92,11 @@ class ChatMemoryView(APIView):
         # Ingest persona memory into Reeve when user opens the chat for the first time
         if total_count == 0:
             from .models import Persona
-            persona_obj = Persona.objects.filter(id=persona_id).first()
+            from django.core.exceptions import ValidationError as DjangoValidationError
+            try:
+                persona_obj = Persona.objects.filter(id=persona_id).first()
+            except (ValueError, DjangoValidationError):
+                persona_obj = None
             clean_user_id = str(user_id).strip().replace(":", "_").replace("/", "_")
             clean_persona_id = str(persona_id).strip().replace(":", "_").replace("/", "_")
             namespace = f"usr_{clean_user_id}_persona_{clean_persona_id}"
@@ -170,13 +177,17 @@ class ChatMemoryView(APIView):
             decrypted_results.append(item_copy)
 
         from .models import PersonaRelationshipState
-        rel_state = PersonaRelationshipState.objects.filter(
+        rel_state = PersonaRelationshipState.objects.select_related("custom_response_style").filter(
             user_identifier=user_id,
             persona_identifier=persona_id,
         ).first()
         current_conflict_stage = rel_state.conflict_stage if rel_state else 0
         started_in_conflict = bool(getattr(rel_state, "started_in_conflict", False)) if rel_state else False
         current_story_tone = (getattr(rel_state, "story_tone", "default") if rel_state else "default") or "default"
+        active_response_style = (getattr(rel_state, "response_style", "unspecified") if rel_state else "unspecified") or "unspecified"
+        active_custom_style = getattr(rel_state, "custom_response_style", None) if rel_state else None
+        if active_response_style == "custom" and not active_custom_style:
+            active_response_style = "unspecified"
 
         return Response(
             {
@@ -189,6 +200,9 @@ class ChatMemoryView(APIView):
                 "conflict_level": current_conflict_stage,
                 "started_in_conflict": started_in_conflict,
                 "story_tone": current_story_tone,
+                "response_style": active_response_style,
+                "custom_style_id": str(active_custom_style.id) if (active_response_style == "custom" and active_custom_style) else None,
+                "custom_style_name": active_custom_style.name if (active_response_style == "custom" and active_custom_style) else "",
             },
             status=status.HTTP_200_OK,
         )
@@ -470,7 +484,7 @@ class ChatMemoryView(APIView):
             logger.warning("Error checking user persona customization: %s", exc)
 
         # Fetch or initialize relationship conflict state for this specific user & persona
-        rel_state, rel_created = PersonaRelationshipState.objects.get_or_create(
+        rel_state, rel_created = PersonaRelationshipState.objects.select_related("custom_response_style").get_or_create(
             user_identifier=str(user_id),
             persona_identifier=str(persona_id),
         )
@@ -512,6 +526,15 @@ class ChatMemoryView(APIView):
         current_conflict_stage = rel_state.conflict_stage
         started_in_conflict = bool(getattr(rel_state, "started_in_conflict", False))
         current_story_tone = getattr(rel_state, "story_tone", "default") or "default"
+        active_response_style = getattr(rel_state, "response_style", "unspecified") or "unspecified"
+        active_custom_style = getattr(rel_state, "custom_response_style", None)
+        if active_response_style == "custom" and not active_custom_style:
+            active_response_style = "unspecified"
+        custom_style_instruction = (
+            active_custom_style.instruction
+            if (active_response_style == "custom" and active_custom_style)
+            else ""
+        )
 
         # Fetch up to 10 recent messages from PostgreSQL for immediate conversational continuity.
         exclude_turn_ids = []
@@ -671,6 +694,8 @@ class ChatMemoryView(APIView):
                 is_regenerate=is_regenerate,
                 rejected_variants=rejected_variants,
                 regenerate_direction=clean_regenerate_direction,
+                response_style=active_response_style,
+                custom_style_instruction=custom_style_instruction,
             )
 
             if result.get("success") is False:
@@ -854,6 +879,9 @@ class ChatMemoryView(APIView):
                     "conflict_level": new_conflict_stage,
                     "started_in_conflict": started_in_conflict,
                     "story_tone": resulting_story_tone,
+                    "response_style": active_response_style,
+                    "custom_style_id": str(active_custom_style.id) if (active_response_style == "custom" and active_custom_style) else None,
+                    "custom_style_name": active_custom_style.name if (active_response_style == "custom" and active_custom_style) else "",
                     "context": result.get("context", ""),
                     "namespace": namespace,
                     "persona_id": persona_id,
@@ -2521,6 +2549,239 @@ class ContentReportView(APIView):
             },
             status=status.HTTP_201_CREATED,
         )
+
+
+def _resolve_style_user_id(request) -> str:
+    if request.user and request.user.is_authenticated:
+        return str(request.user.id)
+    return str(
+        request.data.get("user_id")
+        or request.query_params.get("user_id")
+        or ""
+    ).strip()
+
+
+def _serialize_custom_style(style) -> dict:
+    return {
+        "id": str(style.id),
+        "name": style.name,
+        "description": style.description,
+        "instruction": style.instruction,
+        "created_at": style.created_at.isoformat() if style.created_at else None,
+        "updated_at": style.updated_at.isoformat() if style.updated_at else None,
+    }
+
+
+class ResponseStylesView(APIView):
+    """
+    Returns built-in presets, the user's custom styles ("Your Styles"),
+    and the currently locked response style for the requested persona chat.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        from .models import PersonaRelationshipState, UserResponseStyle
+
+        persona_id = (request.query_params.get("persona_id") or "").strip()
+        user_id = _resolve_style_user_id(request)
+
+        custom_styles = []
+        if user_id:
+            custom_styles = [
+                _serialize_custom_style(s)
+                for s in UserResponseStyle.objects.filter(user_identifier=user_id).order_by("-updated_at")
+            ]
+
+        active_style = {
+            "style": "unspecified",
+            "custom_style_id": None,
+            "custom_style_name": "",
+        }
+        if user_id and persona_id:
+            rel_state = PersonaRelationshipState.objects.select_related("custom_response_style").filter(
+                user_identifier=user_id,
+                persona_identifier=persona_id,
+            ).first()
+            if rel_state:
+                stored_style = (rel_state.response_style or "unspecified").strip().lower()
+                custom_obj = rel_state.custom_response_style
+                if stored_style == "custom" and custom_obj is None:
+                    stored_style = "unspecified"
+                elif stored_style not in VALID_RESPONSE_STYLE_SLUGS:
+                    stored_style = "unspecified"
+                active_style = {
+                    "style": stored_style,
+                    "custom_style_id": str(custom_obj.id) if (stored_style == "custom" and custom_obj) else None,
+                    "custom_style_name": custom_obj.name if (stored_style == "custom" and custom_obj) else "",
+                }
+
+        return Response(
+            {
+                "presets": list_response_style_presets(),
+                "custom_styles": custom_styles,
+                "active_style": active_style,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class PersonaResponseStyleUpdateView(APIView):
+    """
+    Locks a response style (preset slug or custom style id) for a specific user <-> persona chat.
+    """
+    permission_classes = [AllowAny]
+
+    def patch(self, request, persona_id):
+        from .models import PersonaRelationshipState, UserResponseStyle
+
+        clean_persona_id = str(persona_id or "").strip()
+        user_id = _resolve_style_user_id(request)
+        if not user_id:
+            return Response({"error": "user_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not clean_persona_id:
+            return Response({"error": "persona_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        requested_style = str(request.data.get("response_style") or "").strip().lower()
+        custom_style_id = (request.data.get("custom_style_id") or "").strip() or None
+
+        if requested_style not in VALID_RESPONSE_STYLE_SLUGS:
+            return Response(
+                {"error": "Invalid response_style value."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        custom_obj = None
+        if requested_style == "custom":
+            if not custom_style_id:
+                return Response(
+                    {"error": "custom_style_id is required when response_style is 'custom'."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            try:
+                custom_obj = UserResponseStyle.objects.filter(
+                    id=custom_style_id,
+                    user_identifier=user_id,
+                ).first()
+            except Exception:
+                custom_obj = None
+            if not custom_obj:
+                return Response(
+                    {"error": "Custom style not found."},
+                    status=status.HTTP_404_NOT_FOUND,
+                )
+
+        rel_state, _ = PersonaRelationshipState.objects.get_or_create(
+            user_identifier=user_id,
+            persona_identifier=clean_persona_id,
+        )
+        rel_state.response_style = requested_style
+        rel_state.custom_response_style = custom_obj if requested_style == "custom" else None
+        rel_state.save(update_fields=["response_style", "custom_response_style", "updated_at"])
+
+        return Response(
+            {
+                "success": True,
+                "persona_id": clean_persona_id,
+                "response_style": rel_state.response_style,
+                "custom_style_id": str(custom_obj.id) if custom_obj else None,
+                "custom_style_name": custom_obj.name if custom_obj else "",
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class CustomResponseStyleView(APIView):
+    """Creates a user-owned custom response style (capped at 10 per user)."""
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        from response_generator.response_styles import MAX_CUSTOM_STYLES_PER_USER
+        from .models import UserResponseStyle
+
+        user_id = _resolve_style_user_id(request)
+        if not user_id:
+            return Response({"error": "user_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        existing_count = UserResponseStyle.objects.filter(user_identifier=user_id).count()
+        if existing_count >= MAX_CUSTOM_STYLES_PER_USER:
+            return Response(
+                {"error": f"You can save up to {MAX_CUSTOM_STYLES_PER_USER} custom styles."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        name = " ".join(str(request.data.get("name") or "").split())[:40].strip()
+        description = " ".join(str(request.data.get("description") or "").split())[:80].strip()
+        instruction = sanitize_style_instruction(request.data.get("instruction") or "")
+
+        if not name:
+            return Response({"error": "Style name is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if not instruction:
+            return Response({"error": "Style instruction is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        user_obj = request.user if (request.user and request.user.is_authenticated) else None
+        style = UserResponseStyle.objects.create(
+            user=user_obj,
+            user_identifier=user_id,
+            name=name,
+            description=description,
+            instruction=instruction,
+        )
+        return Response(_serialize_custom_style(style), status=status.HTTP_201_CREATED)
+
+
+class CustomResponseStyleDetailView(APIView):
+    """Updates or deletes a user-owned custom response style."""
+    permission_classes = [AllowAny]
+
+    def patch(self, request, style_id):
+        from .models import UserResponseStyle
+
+        user_id = _resolve_style_user_id(request)
+        if not user_id:
+            return Response({"error": "user_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        style = UserResponseStyle.objects.filter(id=style_id, user_identifier=user_id).first()
+        if not style:
+            return Response({"error": "Custom style not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        update_fields = ["updated_at"]
+        if "name" in request.data:
+            name = " ".join(str(request.data.get("name") or "").split())[:40].strip()
+            if not name:
+                return Response({"error": "Style name cannot be empty."}, status=status.HTTP_400_BAD_REQUEST)
+            style.name = name
+            update_fields.append("name")
+        if "description" in request.data:
+            style.description = " ".join(str(request.data.get("description") or "").split())[:80].strip()
+            update_fields.append("description")
+        if "instruction" in request.data:
+            instruction = sanitize_style_instruction(request.data.get("instruction") or "")
+            if not instruction:
+                return Response({"error": "Style instruction cannot be empty."}, status=status.HTTP_400_BAD_REQUEST)
+            style.instruction = instruction
+            update_fields.append("instruction")
+
+        style.save(update_fields=update_fields)
+        return Response(_serialize_custom_style(style), status=status.HTTP_200_OK)
+
+    def delete(self, request, style_id):
+        from .models import PersonaRelationshipState, UserResponseStyle
+
+        user_id = _resolve_style_user_id(request)
+        if not user_id:
+            return Response({"error": "user_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+
+        style = UserResponseStyle.objects.filter(id=style_id, user_identifier=user_id).first()
+        if not style:
+            return Response({"error": "Custom style not found."}, status=status.HTTP_404_NOT_FOUND)
+
+        # Reset any chat locked to this deleted custom style cleanly back to unspecified
+        PersonaRelationshipState.objects.filter(
+            custom_response_style=style,
+        ).update(response_style="unspecified", custom_response_style=None)
+        style.delete()
+
+        return Response({"success": True, "deleted_id": str(style_id)}, status=status.HTTP_200_OK)
 
 
 

@@ -38,6 +38,9 @@ export interface ChatHistoryResponse {
   has_more: boolean;
   conflict_stage?: number;
   conflict_level?: number;
+  response_style?: string;
+  custom_style_id?: string | null;
+  custom_style_name?: string;
 }
 
 export interface SendMessagePayload {
@@ -64,6 +67,9 @@ export interface SendMessageResponse {
   user_message_id?: string;
   reply: string;
   conflict_stage?: number;
+  response_style?: string;
+  custom_style_id?: string | null;
+  custom_style_name?: string;
   conflict_level?: number;
   context?: string;
   namespace: string;
@@ -515,6 +521,207 @@ export async function editBotChatMessage(
   } catch (err: any) {
     clearTimeout(timer);
     lastBaseUrlVerifiedAt = 0;
+    return { success: false, error: err?.message || 'Network error' };
+  }
+}
+
+
+export interface ResponseStylePreset {
+  slug: string;
+  name: string;
+  subtitle: string;
+  preview: string;
+  color: string;
+  icon: string;
+}
+
+export interface CustomResponseStyle {
+  id: string;
+  name: string;
+  description: string;
+  instruction: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ActiveResponseStyle {
+  style: string;
+  custom_style_id: string | null;
+  custom_style_name: string;
+}
+
+export interface ResponseStylesListResponse {
+  presets: ResponseStylePreset[];
+  custom_styles: CustomResponseStyle[];
+  active_style: ActiveResponseStyle;
+}
+
+export async function fetchResponseStyles(
+  personaId: string,
+  userId: string,
+  token?: string
+): Promise<ResponseStylesListResponse | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const baseUrl = await resolveActiveBaseUrl();
+    const res = await fetch(
+      `${baseUrl}/memory/response-styles/?persona_id=${encodeURIComponent(personaId)}&user_id=${encodeURIComponent(userId)}`,
+      {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    lastBaseUrlVerifiedAt = Date.now();
+    return (await res.json()) as ResponseStylesListResponse;
+  } catch {
+    clearTimeout(timer);
+    return null;
+  }
+}
+
+export async function updatePersonaResponseStyle(
+  personaId: string,
+  userId: string,
+  responseStyle: string,
+  customStyleId: string | null = null,
+  token?: string
+): Promise<{
+  success: boolean;
+  response_style?: string;
+  custom_style_id?: string | null;
+  custom_style_name?: string;
+  error?: string;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const baseUrl = await resolveActiveBaseUrl();
+    const res = await fetch(
+      `${baseUrl}/memory/personas/${encodeURIComponent(personaId)}/response-style/`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          user_id: userId,
+          response_style: responseStyle,
+          ...(responseStyle === 'custom' && customStyleId
+            ? { custom_style_id: customStyleId }
+            : {}),
+        }),
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { success: false, error: data?.error || `HTTP ${res.status}` };
+    }
+    lastBaseUrlVerifiedAt = Date.now();
+    return data;
+  } catch (err: any) {
+    clearTimeout(timer);
+    return { success: false, error: err?.message || 'Network error' };
+  }
+}
+
+export async function createCustomResponseStyle(
+  userId: string,
+  payload: { name: string; description: string; instruction: string },
+  token?: string
+): Promise<{ style?: CustomResponseStyle; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const baseUrl = await resolveActiveBaseUrl();
+    const res = await fetch(`${baseUrl}/memory/response-styles/custom/`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      },
+      body: JSON.stringify({ user_id: userId, ...payload }),
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { error: data?.error || `HTTP ${res.status}` };
+    return { style: data as CustomResponseStyle };
+  } catch (err: any) {
+    clearTimeout(timer);
+    return { error: err?.message || 'Network error' };
+  }
+}
+
+export async function updateCustomResponseStyle(
+  styleId: string,
+  userId: string,
+  payload: { name: string; description: string; instruction: string },
+  token?: string
+): Promise<{ style?: CustomResponseStyle; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const baseUrl = await resolveActiveBaseUrl();
+    const res = await fetch(
+      `${baseUrl}/memory/response-styles/custom/${encodeURIComponent(styleId)}/`,
+      {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ user_id: userId, ...payload }),
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) return { error: data?.error || `HTTP ${res.status}` };
+    return { style: data as CustomResponseStyle };
+  } catch (err: any) {
+    clearTimeout(timer);
+    return { error: err?.message || 'Network error' };
+  }
+}
+
+export async function deleteCustomResponseStyle(
+  styleId: string,
+  userId: string,
+  token?: string
+): Promise<{ success: boolean; error?: string }> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12000);
+  try {
+    const baseUrl = await resolveActiveBaseUrl();
+    const res = await fetch(
+      `${baseUrl}/memory/response-styles/custom/${encodeURIComponent(styleId)}/?user_id=${encodeURIComponent(userId)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return { success: false, error: data?.error || `HTTP ${res.status}` };
+    }
+    return { success: true };
+  } catch (err: any) {
+    clearTimeout(timer);
     return { success: false, error: err?.message || 'Network error' };
   }
 }

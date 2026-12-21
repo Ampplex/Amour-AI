@@ -207,6 +207,36 @@ class PersonaChatMessage(models.Model):
         return f"[{self.sender}] {self.user_identifier} <-> {self.persona_identifier} ({self.created_at.strftime('%Y-%m-%d %H:%M')})"
 
 
+class UserResponseStyle(models.Model):
+    """
+    User-defined custom response style usable inside the "Your Styles" tab.
+    Capped at 10 custom styles per user; can be locked per chat on PersonaRelationshipState.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="custom_response_styles",
+    )
+    user_identifier = models.CharField(max_length=128, db_index=True)
+    name = models.CharField(max_length=40)
+    description = models.CharField(max_length=80, blank=True, default="")
+    instruction = models.CharField(max_length=240)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-updated_at"]
+        indexes = [
+            models.Index(fields=["user_identifier", "-updated_at"]),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.user_identifier})"
+
+
 class PersonaRelationshipState(models.Model):
     """
     Tracks private relationship dynamic and conflict stage between a specific user and persona.
@@ -222,6 +252,14 @@ class PersonaRelationshipState(models.Model):
     started_in_conflict = models.BooleanField(default=False)
     conflict_reason = models.TextField(blank=True, default="")
     story_tone = models.CharField(max_length=24, default="default", db_index=True)
+    response_style = models.CharField(max_length=32, default="unspecified", db_index=True)
+    custom_response_style = models.ForeignKey(
+        UserResponseStyle,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="active_relationships",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

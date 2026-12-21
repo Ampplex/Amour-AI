@@ -347,6 +347,8 @@ def generate_companion_reply(
     is_regenerate: bool = False,
     rejected_variants: list[str] | None = None,
     regenerate_direction: str = "",
+    response_style: str = "unspecified",
+    custom_style_instruction: str = "",
 ) -> dict:
     """
     Single-prompt AI persona response generation.
@@ -415,6 +417,11 @@ def generate_companion_reply(
 
     autonomous_streak = _count_trailing_assistant_streak(conversation_history) if is_autonomous else 0
     clean_direction = " ".join((regenerate_direction or "").split())[:240] if is_regenerate else ""
+    clean_style = (response_style or "unspecified").strip().lower()
+    if clean_style not in {"unspecified", "roleplay", "romance", "casual", "flirty", "snappy", "custom"}:
+        clean_style = "unspecified"
+    if clean_style == "custom" and not (custom_style_instruction or "").strip():
+        clean_style = "unspecified"
 
     system_prompt = build_roleplay_system_prompt(
         persona_name=persona_name,
@@ -438,6 +445,8 @@ def generate_companion_reply(
         conflict_stage=next_conflict_stage,
         started_in_conflict=started_in_conflict,
         regenerate_direction=clean_direction,
+        response_style=clean_style,
+        custom_style_instruction=custom_style_instruction,
     )
 
     # 3 & 4. Direct LLM call with fallback model chain & TPM-safe token runways
@@ -451,6 +460,11 @@ def generate_companion_reply(
     else:
         # 1024 tokens (~2.5x observed average output) avoids over-reserving Groq TPM upfront
         target_max_tokens = 1024
+
+    if clean_style in ("casual", "snappy"):
+        target_max_tokens = min(target_max_tokens, 360)
+    elif clean_style == "roleplay":
+        target_max_tokens = max(target_max_tokens, 768)
 
     if is_regenerate and clean_direction:
         target_max_tokens = max(target_max_tokens, 1024)
@@ -498,6 +512,8 @@ def generate_companion_reply(
                 conflict_stage=next_conflict_stage,
                 started_in_conflict=started_in_conflict,
                 regenerate_direction=clean_direction,
+                response_style=clean_style,
+                custom_style_instruction=custom_style_instruction,
             )
 
         messages = _build_conversation_messages(
@@ -589,6 +605,7 @@ def generate_companion_reply(
         "reply": reply,
         "conflict_stage": next_conflict_stage,
         "story_tone": clean_tone,
+        "response_style": clean_style,
         "context": memory_context,
         "namespace": namespace,
         "model": successful_model,

@@ -7,6 +7,7 @@ from .models import (
     PublisherFollow,
     PersonaChatMessage,
     PersonaRelationshipState,
+    UserResponseStyle,
     UserMemoryKeyBackup,
     ContentReport,
 )
@@ -105,6 +106,14 @@ class PersonaChatMessageAdmin(admin.ModelAdmin):
     short_text.short_description = "Message"
 
 
+@admin.register(UserResponseStyle)
+class UserResponseStyleAdmin(admin.ModelAdmin):
+    list_display = ("name", "user_identifier", "description", "updated_at")
+    search_fields = ("name", "user_identifier", "description", "instruction")
+    readonly_fields = ("id", "created_at", "updated_at")
+    ordering = ("-updated_at",)
+
+
 @admin.register(PersonaRelationshipState)
 class PersonaRelationshipStateAdmin(admin.ModelAdmin):
     list_display = (
@@ -112,11 +121,12 @@ class PersonaRelationshipStateAdmin(admin.ModelAdmin):
         "persona_identifier",
         "conflict_stage",
         "started_in_conflict",
-        "conflict_reason",
+        "response_style",
+        "custom_response_style",
         "updated_at",
     )
-    search_fields = ("user_identifier", "persona_identifier", "conflict_reason")
-    list_filter = ("conflict_stage", "started_in_conflict", "created_at", "updated_at")
+    search_fields = ("user_identifier", "persona_identifier", "conflict_reason", "response_style")
+    list_filter = ("conflict_stage", "started_in_conflict", "response_style", "created_at", "updated_at")
     readonly_fields = ("id", "created_at", "updated_at")
 
 
