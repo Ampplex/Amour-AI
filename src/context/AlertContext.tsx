@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useCallback, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef, ReactNode } from 'react';
 import ProfessionalAlertModal, {
   AlertConfig,
   AlertButton,
@@ -61,13 +61,23 @@ export function hideAlert() {
 export function AlertProvider({ children }: { children: ReactNode }) {
   const [config, setConfig] = useState<AlertConfig | null>(null);
   const [visible, setVisible] = useState<boolean>(false);
+  const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
 
   const handleHide = useCallback(() => {
+    clearHideTimer();
     setVisible(false);
-    setTimeout(() => {
+    hideTimerRef.current = setTimeout(() => {
       setConfig(null);
+      hideTimerRef.current = null;
     }, 200);
-  }, []);
+  }, [clearHideTimer]);
 
   const handleShow = useCallback(
     (
@@ -76,6 +86,9 @@ export function AlertProvider({ children }: { children: ReactNode }) {
       buttons?: AlertButton[],
       type?: AlertType
     ) => {
+      // Cancel any pending hide timeout so chained showAlert -> showAlert flows never flicker away
+      clearHideTimer();
+
       // Auto-infer type if not specified
       let resolvedType: AlertType = type || 'info';
 
@@ -100,17 +113,18 @@ export function AlertProvider({ children }: { children: ReactNode }) {
       });
       setVisible(true);
     },
-    []
+    [clearHideTimer]
   );
 
   useEffect(() => {
     globalAlertHandler = handleShow;
     globalHideHandler = handleHide;
     return () => {
+      clearHideTimer();
       globalAlertHandler = null;
       globalHideHandler = null;
     };
-  }, [handleShow, handleHide]);
+  }, [handleShow, handleHide, clearHideTimer]);
 
   return (
     <AlertContext.Provider value={{ showAlert: handleShow, hideAlert: handleHide }}>
