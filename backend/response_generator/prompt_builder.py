@@ -10,6 +10,7 @@ from django.utils import timezone
 from .response_styles import (
     MAX_STYLE_INSTRUCTION_CHARS,
     get_response_style_directive,
+    get_response_style_turn_reminder,
     sanitize_style_instruction,
 )
 
@@ -284,7 +285,14 @@ def build_roleplay_system_prompt(
         identity_lines.append(f"\nOpening Scene Starting Point (story progression continues forward from here):\n\"{greeting.strip()}\"")
     sections.append("\n".join(identity_lines).strip())
 
-    length_directive = _build_length_directive(clean_reply_length)
+    clean_style = (response_style or "unspecified").strip().lower()
+    effective_reply_length = clean_reply_length
+    if clean_style in ("casual", "snappy"):
+        effective_reply_length = "short"
+    elif clean_style == "roleplay" and clean_reply_length == "short":
+        effective_reply_length = "default"
+
+    length_directive = _build_length_directive(effective_reply_length)
     directives_part_1 = textwrap.dedent(f"""\
         --- CORE ROLEPLAY DIRECTIVES ---
 
@@ -387,6 +395,13 @@ def build_roleplay_system_prompt(
                     f"Regenerate directive: Write a noticeably different take with a brand-new opening beat, "
                     f"different phrasing, and fresh pacing—do NOT reuse these previous openings: {banned_openings}."
                 )
+
+    style_turn_reminder = get_response_style_turn_reminder(
+        response_style=response_style,
+        custom_style_instruction=custom_style_instruction,
+    )
+    if style_turn_reminder:
+        turn_lines.append(style_turn_reminder)
 
     sections.append("\n".join(turn_lines).strip())
     return "\n\n".join(sections)

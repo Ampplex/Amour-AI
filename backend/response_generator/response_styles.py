@@ -46,8 +46,7 @@ RESPONSE_STYLE_PRESETS: dict[str, dict] = {
         "icon": "heart",
         "directive": (
             "Keep the voice warm, tender, intimate, and deeply affectionate. Emphasize emotional "
-            "attentiveness, gentle closeness, lingering glances, and heartfelt romantic beats while "
-            "honoring the active relationship dynamic."
+            "attentiveness, gentle closeness, lingering glances, and heartfelt romantic beats."
         ),
     },
     "casual": {
@@ -75,7 +74,8 @@ RESPONSE_STYLE_PRESETS: dict[str, dict] = {
         "icon": "smile",
         "directive": (
             "Lean into playful teasing, bold banter, charged eye contact, and suggestive subtext. "
-            "Keep the energy confident, witty, and magnetically flirtatious while staying true to character."
+            "Keep the energy confident, witty, and magnetically flirtatious while staying true to character. "
+            "Ease off teasing and prioritize genuine warmth if the user is upset or seeking comfort."
         ),
     },
     "snappy": {
@@ -153,3 +153,26 @@ def get_response_style_directive(
         f"{preset['directive']}\n"
         "Treat this as your voice and pacing layer while honoring the active relationship dynamic."
     )
+
+
+def get_response_style_turn_reminder(
+    response_style: str = "unspecified",
+    custom_style_instruction: str = "",
+) -> str:
+    """
+    Return a concise 1-line recency reminder for the bottom of `--- THIS TURN ---`.
+    Returns "" when style is `unspecified` (or invalid / empty custom instruction).
+    """
+    clean_style = (response_style or "unspecified").strip().lower()
+    if clean_style == "unspecified":
+        return ""
+    if clean_style == "custom":
+        if not sanitize_style_instruction(custom_style_instruction):
+            return ""
+        return "Honor locked style (Custom) in your voice and pacing."
+    preset = RESPONSE_STYLE_PRESETS.get(clean_style)
+    if not preset or not preset.get("directive"):
+        return ""
+    if clean_style in ("casual", "snappy"):
+        return f"Honor locked style ({preset['name']}): keep this turn concise (1 to 3 short lines)."
+    return f"Honor locked style ({preset['name']}) in your voice and pacing."

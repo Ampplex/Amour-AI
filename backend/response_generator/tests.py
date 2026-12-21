@@ -274,6 +274,7 @@ class PromptBuilderTests(SimpleTestCase):
     def test_response_style_unspecified_is_zero_diff_and_preset_sits_in_static_prefix(self):
         base_prompt = self._build_sample(response_style="unspecified")
         self.assertNotIn("--- RESPONSE STYLE", base_prompt)
+        self.assertNotIn("Honor locked style", base_prompt)
         self.assertEqual(base_prompt, self._build_sample())
 
         # Preset sits BEFORE --- CONVERSATION CONTEXT --- (KV-cache prefix) and avoids silence/quiet leaks
@@ -282,10 +283,51 @@ class PromptBuilderTests(SimpleTestCase):
             prefix, rest = styled.split("--- CONVERSATION CONTEXT ---")
             self.assertIn("--- RESPONSE STYLE (", prefix)
             self.assertNotIn("--- RESPONSE STYLE (", rest)
-            self.assertNotIn("quiet", styled.lower().split("--- response style (")[1].split("--- conversation context ---")[0])
-            self.assertNotIn("silence", styled.lower().split("--- response style (")[1].split("--- conversation context ---")[0])
+            style_block = prefix.lower().split("--- response style (")[1]
+            self.assertNotIn("quiet", style_block)
+            self.assertNotIn("silence", style_block)
             self.assertNotIn("chai", styled.lower())
+            turn_tail = styled.split("--- THIS TURN ---")[-1]
+            self.assertNotIn("quiet", turn_tail.lower())
+            self.assertNotIn("silence", turn_tail.lower())
+            if slug in ("casual", "snappy"):
+                expected_name = "Casual" if slug == "casual" else "Snappy"
+                self.assertTrue(
+                    turn_tail.endswith(
+                        f"Honor locked style ({expected_name}): keep this turn concise (1 to 3 short lines)."
+                    )
+                )
+            else:
+                expected_name = slug.capitalize()
+                self.assertTrue(
+                    turn_tail.endswith(f"Honor locked style ({expected_name}) in your voice and pacing.")
+                )
 
+        # 1. Dedupe romance: "while honoring the active relationship dynamic" appears only once (shared wrapper)
+        romance_prompt = self._build_sample(response_style="romance")
+        romance_block = romance_prompt.split("--- RESPONSE STYLE (ROMANCE) ---")[1].split("--- CONVERSATION CONTEXT ---")[0]
+        self.assertEqual(romance_block.lower().count("while honoring the active relationship dynamic"), 1)
+
+        # 2. Comfort tie-breaker in flirty
+        flirty_prompt = self._build_sample(response_style="flirty")
+        self.assertIn(
+            "Ease off teasing and prioritize genuine warmth if the user is upset or seeking comfort.",
+            flirty_prompt,
+        )
+
+        # 3. Effective reply_length alignment
+        for slug in ("casual", "snappy"):
+            for req_len in ("default", "long"):
+                aligned = self._build_sample(response_style=slug, reply_length=req_len)
+                self.assertIn("3. RESPONSE LENGTH (SHORT & CONCISE)", aligned)
+                self.assertNotIn("3. RESPONSE LENGTH (DETAILED & IN-DEPTH)", aligned)
+                self.assertNotIn("3. RESPONSE LENGTH (ADAPTIVE)", aligned)
+
+        roleplay_from_short = self._build_sample(response_style="roleplay", reply_length="short")
+        self.assertIn("3. RESPONSE LENGTH (ADAPTIVE)", roleplay_from_short)
+        self.assertNotIn("3. RESPONSE LENGTH (SHORT & CONCISE)", roleplay_from_short)
+
+        # Custom style reminder sits at the bottom of --- THIS TURN --- (and omitted if empty)
         custom_prompt = self._build_sample(
             response_style="custom",
             custom_style_instruction='  dry   "deadpan" \n humor  ' + ("x" * 300),
@@ -296,6 +338,14 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertIn("Never mention, quote, or break character", prefix)
         self.assertNotIn("--- RESPONSE STYLE", rest)
         self.assertNotIn("x" * 240, prefix)
+        self.assertTrue(
+            custom_prompt.split("--- THIS TURN ---")[-1].endswith(
+                "Honor locked style (Custom) in your voice and pacing."
+            )
+        )
+        empty_custom = self._build_sample(response_style="custom", custom_style_instruction="   ")
+        self.assertNotIn("Honor locked style", empty_custom)
+        self.assertNotIn("--- RESPONSE STYLE", empty_custom)
 
 
 class ToneTrackerParsingTests(SimpleTestCase):
