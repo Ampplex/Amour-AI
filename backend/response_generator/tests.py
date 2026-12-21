@@ -358,6 +358,29 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertNotIn("Honor locked", empty_custom)
         self.assertNotIn("--- RESPONSE STYLE", empty_custom)
 
+    def test_response_style_kv_cache_prefix_identical_across_turns(self):
+        turn_inputs = [
+            {"current_message": "Hey, still up?", "memory_context": "Turn 1 memory.", "allow_user_name": False, "story_tone": "default"},
+            {"current_message": "I brought coffee for us.", "memory_context": "Turn 2 memory: likes black coffee.", "allow_user_name": True, "story_tone": "casual"},
+            {"current_message": "Come sit closer with me.", "memory_context": "Turn 3 memory: shared umbrella last Friday.", "allow_user_name": False, "story_tone": "mature"},
+        ]
+        for style, custom_instr in (
+            ("snappy", ""),
+            ("custom", "Dry sarcasm, call me boss."),
+        ):
+            prefixes = []
+            for turn in turn_inputs:
+                prompt = self._build_sample(
+                    has_history=True,
+                    response_style=style,
+                    custom_style_instruction=custom_instr,
+                    **turn,
+                )
+                prefix, _ = prompt.split("--- CONVERSATION CONTEXT ---")
+                prefixes.append(prefix)
+            self.assertEqual(prefixes[0], prefixes[1])
+            self.assertEqual(prefixes[1], prefixes[2])
+
 
 class ToneTrackerParsingTests(SimpleTestCase):
     def test_extract_tone_label_handles_wrapped_and_punctuated_outputs(self):

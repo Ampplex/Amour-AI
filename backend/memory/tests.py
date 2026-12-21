@@ -1110,3 +1110,63 @@ class ResponseStyleLifecycleTests(TestCase):
         )
         self.assertEqual(overflow.status_code, 400)
         self.assertEqual(UserResponseStyle.objects.filter(user_identifier=self.user_id).count(), 10)
+
+    def test_cross_user_idor_cannot_lock_edit_or_delete_other_users_custom_style(self):
+        from memory.models import PersonaRelationshipState, UserResponseStyle
+
+        user_a = "style-user-a"
+        user_b = "style-user-b"
+
+        # User B creates a custom style
+        create_b = self.client.post(
+            "/api/memory/response-styles/custom/",
+            data=json.dumps({
+                "user_id": user_b,
+                "name": "B Secret Style",
+                "description": "Private",
+                "instruction": "Speak only in crisp short lines.",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(create_b.status_code, 201)
+        style_b_id = create_b.json()["id"]
+
+        # Seed User A's chat with a known locked style ("casual")
+        seed_a = self.client.patch(
+            f"/api/memory/personas/{self.persona_a}/response-style/",
+            data=json.dumps({"user_id": user_a, "response_style": "casual"}),
+            content_type="application/json",
+        )
+        self.assertEqual(seed_a.status_code, 200)
+
+        # User A attempts to lock User B's custom style -> 404, User A's chat stays "casual"
+        lock_idor = self.client.patch(
+            f"/api/memory/personas/{self.persona_a}/response-style/",
+            data=json.dumps({"user_id": user_a, "response_style": "custom", "custom_style_id": style_b_id}),
+            content_type="application/json",
+        )
+        self.assertIn(lock_idor.status_code, (403, 404))
+        rel_a = PersonaRelationshipState.objects.get(user_identifier=user_a, persona_identifier=self.persona_a)
+        self.assertEqual(rel_a.response_style, "casual")
+        self.assertIsNone(rel_a.custom_response_style)
+
+        # User A attempts to edit User B's custom style -> 404, instruction unchanged
+        edit_idor = self.client.patch(
+            f"/api/memory/response-styles/custom/{style_b_id}/",
+            data=json.dumps({"user_id": user_a, "name": "Hacked", "instruction": "Hijacked"}),
+            content_type="application/json",
+        )
+        self.assertIn(edit_idor.status_code, (403, 404))
+        style_b = UserResponseStyle.objects.get(id=style_b_id)
+        self.assertEqual(style_b.name, "B Secret Style")
+        self.assertEqual(style_b.instruction, "Speak only in crisp short lines.")
+
+        # User A attempts to delete User B's custom style -> 404, record still exists
+        del_idor = self.client.delete(f"/api/memory/response-styles/custom/{style_b_id}/?user_id={user_a}")
+        self.assertIn(del_idor.status_code, (403, 404))
+        self.assertTrue(UserResponseStyle.objects.filter(id=style_b_id).exists())
+
+        # User A's listing never exposes User B's custom style
+        list_a = self.client.get(f"/api/memory/response-styles/?persona_id={self.persona_a}&user_id={user_a}").json()
+        self.assertEqual(list_a["custom_styles"], [])
+        self.assertEqual(list_a["active_style"]["style"], "casual")
