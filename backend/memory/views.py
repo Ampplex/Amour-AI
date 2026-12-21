@@ -4,9 +4,12 @@ from django.db import transaction
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.utils.decorators import method_decorator
 from rest_framework import status
+from rest_framework.exceptions import AuthenticationFailed
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated, AllowAny
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from .crypto import (
     encrypt_chat_message,
     decrypt_chat_message,
@@ -30,6 +33,21 @@ from response_generator import (
 
 logger = logging.getLogger(__name__)
 
+
+class OptionalJWTAuthentication(JWTAuthentication):
+    """
+    Accept valid JWT Bearer tokens, but treat expired/invalid tokens as anonymous
+    on AllowAny endpoints so legacy app clients past the 30-day access token lifetime
+    do not hit HTTP 401 'Unable to connect' errors. Never use on IsAuthenticated views.
+    """
+
+    def authenticate(self, request):
+        try:
+            return super().authenticate(request)
+        except (AuthenticationFailed, InvalidToken, TokenError):
+            return None
+
+
 class ReeveStatusView(APIView):
     permission_classes = [AllowAny]
 
@@ -46,6 +64,7 @@ class ChatMemoryView(APIView):
     and temporal date/time anchor.
     Fully isolates Reeve memory namespaces per (user_id, persona_id) and persists chat logs in PostgreSQL.
     """
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def get(self, request):
@@ -2150,6 +2169,7 @@ class MemoryKeyBackupView(APIView):
     The server stores ONLY the encrypted blob, salt, and nonce.
     It NEVER receives or stores the plaintext 256-bit key or the user's 12-word recovery phrase.
     """
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def get(self, request):
@@ -2226,6 +2246,7 @@ class UserConversationsListView(APIView):
     - last_message: { id, sender, text (decrypted), created_at }
     Sorted by last_message.created_at descending.
     """
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def get(self, request):
@@ -2458,6 +2479,7 @@ class ContentReportView(APIView):
     Complies with Google Play Store AI-Generated Content Policy.
     Allows users to report offensive, harmful, or inappropriate content directly.
     """
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -2577,6 +2599,7 @@ class ResponseStylesView(APIView):
     Returns built-in presets, the user's custom styles ("Your Styles"),
     and the currently locked response style for the requested persona chat.
     """
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def get(self, request):
@@ -2629,6 +2652,7 @@ class PersonaResponseStyleUpdateView(APIView):
     """
     Locks a response style (preset slug or custom style id) for a specific user <-> persona chat.
     """
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def patch(self, request, persona_id):
@@ -2692,6 +2716,7 @@ class PersonaResponseStyleUpdateView(APIView):
 
 class CustomResponseStyleView(APIView):
     """Creates a user-owned custom response style (capped at 10 per user)."""
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def post(self, request):
@@ -2731,6 +2756,7 @@ class CustomResponseStyleView(APIView):
 
 class CustomResponseStyleDetailView(APIView):
     """Updates or deletes a user-owned custom response style."""
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def patch(self, request, style_id):
@@ -2790,6 +2816,7 @@ class ClearPersonaChatView(APIView):
     Resets conversation tone and conflict stage back to the persona baseline while preserving
     the user's locked response style.
     """
+    authentication_classes = [OptionalJWTAuthentication]
     permission_classes = [AllowAny]
 
     def delete(self, request, persona_id):

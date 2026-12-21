@@ -1241,3 +1241,21 @@ class ClearPersonaChatTests(TestCase):
 
         # Reeve namespace cleared strictly for (user_a, persona_a)
         mock_clear_reeve.assert_called_once_with(ns_aa)
+
+
+class OptionalJWTAuthenticationTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+
+    def test_expired_or_invalid_bearer_allowed_on_chat_get_but_rejected_on_strict_view(self):
+        headers = {"HTTP_AUTHORIZATION": "Bearer invalid.expired.token"}
+
+        chat_res = self.client.get(
+            "/api/memory/chat/?persona_id=nonexistent-p&user_id=legacy-user-1&page=1&page_size=30",
+            **headers,
+        )
+        self.assertEqual(chat_res.status_code, 200)
+        self.assertEqual(chat_res.json()["results"], [])
+
+        strict_res = self.client.post("/api/memory/clear/", **headers)
+        self.assertEqual(strict_res.status_code, 401)
