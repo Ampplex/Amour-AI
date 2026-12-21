@@ -109,6 +109,7 @@ export default function EditPublicPersonaModal({
   if (!visible || !persona) return null;
 
   const borderColor = persona.border_color || '#F43F5E';
+  const isPrivate = persona.visibility === 'private';
 
   const handlePickPhoto = async () => {
     if (isUploadingPhoto || isSaving) return;
@@ -251,10 +252,14 @@ export default function EditPublicPersonaModal({
       const res = await updatePublicPersonaDetails(persona.id, updates, user?.id);
 
       if (res.success && res.persona) {
-        patchFeedCachePersona(res.persona);
+        if (!isPrivate) {
+          patchFeedCachePersona(res.persona);
+        }
         showAlert(
-          'Public Version Updated',
-          `"${name.trim()}" has been updated in the public community feed. All users will now see these details.`,
+          isPrivate ? 'Persona Updated' : 'Public Version Updated',
+          isPrivate
+            ? `"${name.trim()}" has been updated with your latest changes.`
+            : `"${name.trim()}" has been updated in the public community feed. All users will now see these details.`,
           [{ text: 'OK', style: 'primary' }],
           'success'
         );
@@ -297,10 +302,14 @@ export default function EditPublicPersonaModal({
 
           <View style={styles.headerTitleCol}>
             <View style={styles.publicBadgeRow}>
-              <GlobeIcon size={12} color="#D4D4D8" />
-              <Text style={styles.publicBadgeText}>PUBLIC CANONICAL VERSION</Text>
+              {!isPrivate && <GlobeIcon size={12} color="#D4D4D8" />}
+              <Text style={styles.publicBadgeText}>
+                {isPrivate ? 'PRIVATE PERSONA' : 'PUBLIC CANONICAL VERSION'}
+              </Text>
             </View>
-            <Text style={styles.headerTitle}>Edit Public Persona</Text>
+            <Text style={styles.headerTitle}>
+              {isPrivate ? 'Edit Persona' : 'Edit Public Persona'}
+            </Text>
           </View>
 
           <TouchableOpacity
@@ -317,11 +326,15 @@ export default function EditPublicPersonaModal({
           </TouchableOpacity>
         </View>
 
-        {/* Public Notice Banner */}
+        {/* Notice Banner */}
         <View style={styles.publicNoticeBanner}>
-          <Text style={styles.publicNoticeTitle}>Author Public Control</Text>
+          <Text style={styles.publicNoticeTitle}>
+            {isPrivate ? 'Private Persona' : 'Author Public Control'}
+          </Text>
           <Text style={styles.publicNoticeSubtitle}>
-            You own this persona. Changes made here update the canonical version in the public community feed for all users.
+            {isPrivate
+              ? 'Only you can see this persona. Changes to photo, name, greeting, and memory update your private version.'
+              : 'You own this persona. Changes made here update the canonical version in the public community feed for all users.'}
           </Text>
         </View>
 
@@ -412,7 +425,7 @@ export default function EditPublicPersonaModal({
             <View style={styles.fieldSection}>
               <View style={styles.fieldLabelRow}>
                 <Text style={styles.fieldLabel}>First Dialogue Script (Opening Line)</Text>
-                <Text style={styles.fieldHint}>Public greeting</Text>
+                <Text style={styles.fieldHint}>{isPrivate ? 'Opening message' : 'Public greeting'}</Text>
               </View>
               <TextInput
                 style={[styles.inputMulti, { minHeight: 100 }]}
@@ -468,7 +481,9 @@ export default function EditPublicPersonaModal({
             {isSaving ? (
               <ActivityIndicator size="small" color="#FFFFFF" />
             ) : (
-              <Text style={styles.saveBtnText}>Save Public Version</Text>
+              <Text style={styles.saveBtnText}>
+                {isPrivate ? 'Save Changes' : 'Save Public Version'}
+              </Text>
             )}
           </TouchableOpacity>
         </View>

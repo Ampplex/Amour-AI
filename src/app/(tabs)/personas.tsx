@@ -92,6 +92,26 @@ function EditIcon({ size = 13, color = '#D4D4D8' }: { size?: number; color?: str
   );
 }
 
+function ChevronIcon({ size = 14, color = '#9CA3AF', rotated = false }: { size?: number; color?: string; rotated?: boolean }) {
+  return (
+    <Svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      style={rotated ? { transform: [{ rotate: '180deg' }] } : undefined}
+    >
+      <Path
+        d="M6 9l6 6 6-6"
+        stroke={color}
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </Svg>
+  );
+}
+
 export default function PersonasScreen() {
   const { user } = useAuth();
   const [personas, setPersonas] = useState<PersonaItem[]>([]);
@@ -101,6 +121,11 @@ export default function PersonasScreen() {
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [activeFilter, setActiveFilter] = useState<'all' | 'private' | 'public'>('all');
+  const [expandedGreetings, setExpandedGreetings] = useState<Record<string, boolean>>({});
+
+  const toggleGreeting = (id: string) => {
+    setExpandedGreetings((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
 
   const handleInitiateChat = (p: PersonaItem) => {
     setActiveChatPersona(p);
@@ -255,26 +280,50 @@ export default function PersonasScreen() {
           </TouchableOpacity>
         </View>
 
-        {/* Roleplay Opening Greeting Preview */}
-        {item.greeting ? (
-          <View style={[styles.greetingBox, { borderLeftColor: borderColor }]}>
-            <Text style={styles.greetingLabel}>First Message</Text>
-            <MarkdownText content={item.greeting} style={styles.greetingText} />
-          </View>
-        ) : null}
+        {/* Roleplay Opening Greeting (collapsed by default for compact cards) */}
+        {item.greeting ? (() => {
+          const isExpanded = Boolean(expandedGreetings[item.id]);
+          return (
+            <TouchableOpacity
+              style={[styles.greetingBox, { borderLeftColor: borderColor }]}
+              onPress={(e) => {
+                e.stopPropagation();
+                toggleGreeting(item.id);
+              }}
+              activeOpacity={0.78}
+              accessibilityRole="button"
+              accessibilityLabel={isExpanded ? `Collapse first message for ${item.name}` : `Expand first message for ${item.name}`}
+            >
+              <View style={styles.greetingHeaderRow}>
+                <Text style={styles.greetingLabel}>First Message</Text>
+                <View style={styles.greetingToggleRow}>
+                  <Text style={styles.greetingToggleText}>
+                    {isExpanded ? 'Hide' : 'Show'}
+                  </Text>
+                  <ChevronIcon size={13} color="#9CA3AF" rotated={isExpanded} />
+                </View>
+              </View>
+              {isExpanded ? (
+                <MarkdownText content={item.greeting} style={styles.greetingText} />
+              ) : null}
+            </TouchableOpacity>
+          );
+        })() : null}
 
         {/* Action Bar */}
         <View style={styles.cardActions}>
-          {!isPrivate && (
-            <TouchableOpacity
-              style={styles.editPublicBtn}
-              onPress={() => setEditingPublicPersona(item)}
-              activeOpacity={0.8}
-            >
-              <EditIcon size={13} color="#D4D4D8" />
-              <Text style={styles.editPublicBtnText}>Edit Public Version</Text>
-            </TouchableOpacity>
-          )}
+          <TouchableOpacity
+            style={styles.editPublicBtn}
+            onPress={() => setEditingPublicPersona(item)}
+            activeOpacity={0.8}
+            accessibilityRole="button"
+            accessibilityLabel={isPrivate ? `Edit ${item.name}` : `Edit public version of ${item.name}`}
+          >
+            <EditIcon size={13} color="#D4D4D8" />
+            <Text style={styles.editPublicBtnText}>
+              {isPrivate ? 'Edit' : 'Edit Public'}
+            </Text>
+          </TouchableOpacity>
 
           <TouchableOpacity
             style={styles.detailsBtn}
@@ -371,6 +420,7 @@ export default function PersonasScreen() {
       ) : (
         <FlatList
           data={filteredPersonas}
+          extraData={expandedGreetings}
           keyExtractor={(item) => item.id}
           renderItem={renderPersonaCard}
           contentContainerStyle={styles.listContent}
@@ -579,10 +629,16 @@ const styles = StyleSheet.create({
   greetingBox: {
     backgroundColor: '#14141B',
     borderRadius: 12,
-    padding: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
     marginTop: 12,
     borderLeftWidth: 3,
     borderLeftColor: '#F43F5E',
+  },
+  greetingHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
   },
   greetingLabel: {
     fontSize: 10,
@@ -590,12 +646,22 @@ const styles = StyleSheet.create({
     color: '#6B7280',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
-    marginBottom: 4,
+  },
+  greetingToggleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+  },
+  greetingToggleText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#9CA3AF',
   },
   greetingText: {
     fontSize: 13,
     lineHeight: 19,
     color: '#E5E7EB',
+    marginTop: 8,
   },
   cardActions: {
     flexDirection: 'row',
