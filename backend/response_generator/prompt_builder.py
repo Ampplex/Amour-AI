@@ -9,6 +9,17 @@ import textwrap
 from django.utils import timezone
 
 
+MAX_REGENERATE_DIRECTION_CHARS = 240
+
+
+def _clean_regenerate_direction(direction: str | None) -> str:
+    """Normalize an OOC regenerate steering note to a single bounded line."""
+    if not direction or not isinstance(direction, str):
+        return ""
+    cleaned = " ".join(direction.split()).replace('"', "'")
+    return cleaned[:MAX_REGENERATE_DIRECTION_CHARS].strip()
+
+
 def get_bucketed_time_str(client_time: str = None, client_timezone: str = None) -> str:
     """Rounds current time to a stable 30-minute bucket for KV-cache friendliness."""
     try:
@@ -222,6 +233,7 @@ def build_roleplay_system_prompt(
     autonomous_streak: int = 0,
     conflict_stage: int = 0,
     started_in_conflict: bool = False,
+    regenerate_direction: str = "",
 ) -> str:
     """
     Build a unified roleplay system prompt ordered for KV-cache efficiency:
@@ -346,15 +358,24 @@ def build_roleplay_system_prompt(
 
     is_autonomous = bool(is_autonomous_continue or not (current_message and current_message.strip()))
     turn_lines.append(_build_turn_focus_directive(story_tone, is_autonomous, autonomous_streak=autonomous_streak, conflict_stage=conflict_stage))
-    if is_regenerate and rejected_variants:
-        banned_openings = " | ".join(
-            f'"{v.strip().splitlines()[0][:110]}"' for v in rejected_variants[-3:] if v.strip()
-        )
-        if banned_openings:
+    clean_direction = _clean_regenerate_direction(regenerate_direction) if is_regenerate else ""
+    if is_regenerate:
+        if clean_direction:
             turn_lines.append(
-                f"Regenerate directive: Write a noticeably different take with a brand-new opening beat, "
-                f"different phrasing, and fresh pacing—do NOT reuse these previous openings: {banned_openings}."
+                f'Regenerate with user direction (OOC steering note): "{clean_direction}". '
+                "Apply this direction seamlessly to your tone, pacing, focus, or action for this rewrite "
+                "(prioritizing it over default pacing if they differ), while staying strictly in first-person "
+                "character. Never mention, quote, or reply to this instruction as if the user said it aloud."
             )
+        if rejected_variants:
+            banned_openings = " | ".join(
+                f'"{v.strip().splitlines()[0][:110]}"' for v in rejected_variants[-3:] if v.strip()
+            )
+            if banned_openings:
+                turn_lines.append(
+                    f"Regenerate directive: Write a noticeably different take with a brand-new opening beat, "
+                    f"different phrasing, and fresh pacing—do NOT reuse these previous openings: {banned_openings}."
+                )
 
     sections.append("\n".join(turn_lines).strip())
     return "\n\n".join(sections)

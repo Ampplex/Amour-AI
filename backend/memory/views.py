@@ -615,6 +615,19 @@ class ChatMemoryView(APIView):
             reply_length = "default"
 
         is_regenerate = bool(regenerate_bot_message_id and existing_bot_reply)
+        raw_direction = request.data.get("regenerate_direction", "")
+        if raw_direction is None:
+            raw_direction = ""
+        if not isinstance(raw_direction, str):
+            return Response(
+                {"error": "regenerate_direction must be a string."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        clean_regenerate_direction = (
+            " ".join(raw_direction.split())[:240].strip()
+            if is_regenerate
+            else ""
+        )
         rejected_variants = []
         if is_regenerate:
             raw_existing_variants = list((existing_bot_reply.response_metadata or {}).get("variants") or [])
@@ -657,6 +670,7 @@ class ChatMemoryView(APIView):
                 story_tone=current_story_tone,
                 is_regenerate=is_regenerate,
                 rejected_variants=rejected_variants,
+                regenerate_direction=clean_regenerate_direction,
             )
 
             if result.get("success") is False:
@@ -1092,20 +1106,40 @@ class ChatMemoryView(APIView):
                 created_at__lte=target_msg.created_at,
             ).order_by("-created_at").first()
 
-            if user_msg:
+            from .reeve_service import delete_memory_for_message, store_memory_for_user
+
+            for i, v in enumerate(variants):
+                if i != variant_index:
+                    unselected_decrypted = decrypt_chat_message(v, user_id=str(user_id), client_key=user_key)
+                    if unselected_decrypted and unselected_decrypted != decrypted_text:
+                        delete_memory_for_message(
+                            unselected_decrypted,
+                            namespace=target_msg.namespace,
+                            sender="bot",
+                            user_key=user_key,
+                        )
+
+            is_autonomous_bot_turn = bool(
+                user_msg
+                and PersonaChatMessage.objects.filter(
+                    user_identifier=str(user_id),
+                    persona_identifier=target_msg.persona_identifier,
+                    sender="bot",
+                    created_at__gt=user_msg.created_at,
+                    created_at__lt=target_msg.created_at,
+                ).exists()
+            )
+            if user_msg and not is_autonomous_bot_turn:
                 user_text = decrypt_chat_message(user_msg.text, user_id=str(user_id), client_key=user_key)
-                from .reeve_service import delete_memory_for_message, store_memory_for_user
+                mem_entry = f"User: {user_text.strip()}\nAssistant: {decrypted_text}"
+            else:
+                mem_entry = f"Assistant: {decrypted_text}"
 
-                for i, v in enumerate(variants):
-                    if i != variant_index:
-                        unselected_decrypted = decrypt_chat_message(v, user_id=str(user_id), client_key=user_key)
-                        delete_memory_for_message(unselected_decrypted, namespace=target_msg.namespace, sender="bot", user_key=user_key)
-
-                store_memory_for_user(
-                    f"User: {user_text.strip()}\nAssistant: {decrypted_text}",
-                    target_msg.namespace,
-                    user_key=user_key,
-                )
+            store_memory_for_user(
+                mem_entry,
+                target_msg.namespace,
+                user_key=user_key,
+            )
         except Exception as exc:
             logger.warning("Could not sync Reeve memory for switched variant: %s", exc)
 

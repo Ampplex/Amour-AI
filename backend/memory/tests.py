@@ -155,6 +155,154 @@ class ChatMemoryRegenerateAndToneTests(TestCase):
 
     @patch("memory.views.store_memory_for_user")
     @patch("memory.views.generate_companion_reply")
+    def test_regenerate_with_direction_forwards_and_validates_without_persisting(
+        self,
+        mock_generate,
+        mock_store,
+    ):
+        b0_enc = encrypt_chat_message("Original reply.", user_id=self.user_id)
+        b0 = PersonaChatMessage.objects.create(
+            user_identifier=self.user_id,
+            persona_identifier=self.persona_id,
+            namespace=self.namespace,
+            sender="bot",
+            text=b0_enc,
+            response_metadata={"variants": [b0_enc], "active_variant_index": 0},
+        )
+        mock_generate.return_value = {
+            "success": True,
+            "reply": "Oh, how terribly thoughtful of you.",
+            "conflict_stage": 0,
+            "story_tone": "default",
+            "context": "",
+            "model": "test-model",
+        }
+
+        bad_res = self.client.post(
+            "/api/memory/chat/",
+            data=json.dumps({
+                "regenerate_bot_message_id": str(b0.id),
+                "regenerate_direction": ["not", "a", "string"],
+                "user_id": self.user_id,
+                "persona_id": self.persona_id,
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_res.status_code, 400)
+        mock_generate.assert_not_called()
+
+        with (
+            patch("memory.reeve_service.delete_memory_for_message") as mock_delete_mem,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            ok_res = self.client.post(
+                "/api/memory/chat/",
+                data=json.dumps({
+                    "regenerate_bot_message_id": str(b0.id),
+                    "regenerate_direction": "  be more   sarcastic \n right now ",
+                    "user_id": self.user_id,
+                    "persona_id": self.persona_id,
+                }),
+                content_type="application/json",
+            )
+        self.assertEqual(ok_res.status_code, 200)
+        self.assertEqual(mock_generate.call_args.kwargs["regenerate_direction"], "be more sarcastic right now")
+        self.assertEqual(
+            PersonaChatMessage.objects.filter(
+                user_identifier=self.user_id,
+                persona_identifier=self.persona_id,
+                sender="user",
+            ).count(),
+            0,
+        )
+        # PostgreSQL row now holds the new directed reply as active variant
+        b0.refresh_from_db()
+        self.assertEqual(
+            decrypt_chat_message(b0.text, user_id=self.user_id),
+            "Oh, how terribly thoughtful of you.",
+        )
+        self.assertEqual(len(b0.response_metadata["variants"]), 2)
+        self.assertEqual(b0.response_metadata["active_variant_index"], 1)
+
+        # Reeve pruned the old reply and stored the new directed reply without the OOC steering note
+        mock_delete_mem.assert_called_once_with(
+            "Original reply.",
+            namespace=self.namespace,
+            sender="bot",
+            user_key=None,
+        )
+        mock_store.assert_called_once()
+        stored_entry = mock_store.call_args.args[0]
+        self.assertEqual(stored_entry, "Assistant: Oh, how terribly thoughtful of you.")
+        self.assertNotIn("be more sarcastic", stored_entry)
+
+        # Switching back to the older variant updates DB text + active index and syncs Reeve (even with no user turn)
+        with (
+            patch("memory.reeve_service.delete_memory_for_message") as mock_del_back,
+            patch("memory.reeve_service.store_memory_for_user") as mock_store_back,
+        ):
+            switch_old = self.client.patch(
+                "/api/memory/chat/",
+                data=json.dumps({
+                    "message_id": str(b0.id),
+                    "variant_index": 0,
+                    "user_id": self.user_id,
+                }),
+                content_type="application/json",
+            )
+        self.assertEqual(switch_old.status_code, 200)
+        self.assertEqual(switch_old.json()["active_variant_index"], 0)
+        b0.refresh_from_db()
+        self.assertEqual(decrypt_chat_message(b0.text, user_id=self.user_id), "Original reply.")
+        self.assertEqual(b0.response_metadata["active_variant_index"], 0)
+        mock_del_back.assert_called_once_with(
+            "Oh, how terribly thoughtful of you.",
+            namespace=self.namespace,
+            sender="bot",
+            user_key=None,
+        )
+        mock_store_back.assert_called_once_with(
+            "Assistant: Original reply.",
+            self.namespace,
+            user_key=None,
+        )
+
+        # Switching forward again restores the newer directed reply as the active DB + Reeve response
+        with (
+            patch("memory.reeve_service.delete_memory_for_message") as mock_del_fwd,
+            patch("memory.reeve_service.store_memory_for_user") as mock_store_fwd,
+        ):
+            switch_new = self.client.patch(
+                "/api/memory/chat/",
+                data=json.dumps({
+                    "message_id": str(b0.id),
+                    "variant_index": 1,
+                    "user_id": self.user_id,
+                }),
+                content_type="application/json",
+            )
+        self.assertEqual(switch_new.status_code, 200)
+        self.assertEqual(switch_new.json()["active_variant_index"], 1)
+        b0.refresh_from_db()
+        self.assertEqual(
+            decrypt_chat_message(b0.text, user_id=self.user_id),
+            "Oh, how terribly thoughtful of you.",
+        )
+        self.assertEqual(b0.response_metadata["active_variant_index"], 1)
+        mock_del_fwd.assert_called_once_with(
+            "Original reply.",
+            namespace=self.namespace,
+            sender="bot",
+            user_key=None,
+        )
+        mock_store_fwd.assert_called_once_with(
+            "Assistant: Oh, how terribly thoughtful of you.",
+            self.namespace,
+            user_key=None,
+        )
+
+    @patch("memory.views.store_memory_for_user")
+    @patch("memory.views.generate_companion_reply")
     def test_regenerate_autonomous_continue_preserves_prior_user_turn_and_excludes_only_target_bot(
         self,
         mock_generate,

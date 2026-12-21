@@ -249,6 +249,40 @@ function RetryIcon({ size = 12, color = '#FFFFFF' }: { size?: number; color?: st
   );
 }
 
+function RetryPlusIcon({ size = 14, color = '#FFFFFF' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Path
+        d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"
+        stroke={color}
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M3 3v5h5"
+        stroke={color}
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M3 12a9 9 0 0 0 9 9"
+        stroke={color}
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <Path
+        d="M17.5 14v7M14 17.5h7"
+        stroke={color}
+        strokeWidth="2.2"
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
 function EditIcon({ size = 12, color = '#FFFFFF' }: { size?: number; color?: string }) {
   return (
     <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
@@ -391,16 +425,25 @@ function areMessageSnapshotsEqual(a: ChatMessage[], b: ChatMessage[]): boolean {
   return true;
 }
 
+const DIRECTION_QUICK_CHIPS = [
+  'More sarcastic',
+  'Shorter',
+  'More detailed',
+  'Warmer',
+] as const;
+
 interface ChatMessageBubbleProps {
   item: ChatMessage;
   isLastUserMsg: boolean;
   isTyping: boolean;
+  isDirectionTarget: boolean;
   currentPersonaName: string;
   currentPersonaImage?: string;
   borderColor: string;
   onLongPress: (item: ChatMessage) => void;
   onOpenMore: (item: ChatMessage) => void;
   onRegenerate: (item: ChatMessage) => void;
+  onRegenerateWithDirection: (item: ChatMessage) => void;
   onEdit: (item: ChatMessage) => void;
   onFlag: (item: ChatMessage) => void;
   onPressFailed: (item: ChatMessage) => void;
@@ -413,12 +456,14 @@ const ChatMessageBubble = React.memo(
     item,
     isLastUserMsg,
     isTyping,
+    isDirectionTarget,
     currentPersonaName,
     currentPersonaImage,
     borderColor,
     onLongPress,
     onOpenMore,
     onRegenerate,
+    onRegenerateWithDirection,
     onEdit,
     onFlag,
     onPressFailed,
@@ -529,6 +574,22 @@ const ChatMessageBubble = React.memo(
               </TouchableOpacity>
 
               <TouchableOpacity
+                style={[
+                  styles.botActionBtn,
+                  isDirectionTarget && { borderColor, backgroundColor: 'rgba(255, 255, 255, 0.08)' },
+                  isTyping && styles.botActionBtnDisabled,
+                ]}
+                onPress={() => onRegenerateWithDirection(item)}
+                disabled={isTyping}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Regenerate with direction"
+              >
+                <RetryPlusIcon size={14} color={isDirectionTarget ? '#FFFFFF' : '#D4D4D8'} />
+              </TouchableOpacity>
+
+              <TouchableOpacity
                 style={[styles.botActionBtn, isTyping && styles.botActionBtnDisabled]}
                 onPress={() => onEdit(item)}
                 disabled={isTyping}
@@ -634,6 +695,7 @@ const ChatMessageBubble = React.memo(
       prev.item.variants?.length === next.item.variants?.length &&
       prev.isLastUserMsg === next.isLastUserMsg &&
       prev.isTyping === next.isTyping &&
+      prev.isDirectionTarget === next.isDirectionTarget &&
       prev.currentPersonaName === next.currentPersonaName &&
       prev.currentPersonaImage === next.currentPersonaImage &&
       prev.borderColor === next.borderColor
@@ -685,6 +747,8 @@ export default function CompanionChatModal({
   const [isDetailModalOpen, setIsDetailModalOpen] = useState<boolean>(false);
   const [isPreviewImageOpen, setIsPreviewImageOpen] = useState<boolean>(false);
   const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [directionTargetMsgId, setDirectionTargetMsgId] = useState<string | null>(null);
+  const [directionText, setDirectionText] = useState<string>('');
   const [actionMenuMessage, setActionMenuMessage] = useState<ChatMessage | null>(null);
   const [reportModalVisible, setReportModalVisible] = useState<boolean>(false);
   const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
@@ -700,6 +764,7 @@ export default function CompanionChatModal({
   const hasLoadedEarlierRef = useRef<boolean>(false);
   const cacheSyncReadyRef = useRef<boolean>(false);
   const chatInputRef = useRef<any>(null);
+  const directionInputRef = useRef<any>(null);
   const spinAnim = useRef(new Animated.Value(0)).current;
 
   const scrollToBottom = React.useCallback((animated: boolean) => {
@@ -820,6 +885,8 @@ export default function CompanionChatModal({
   }, [visible]);
 
   const handleDismiss = () => {
+    setDirectionTargetMsgId(null);
+    setDirectionText('');
     Animated.timing(slideAnim, {
       toValue: width,
       duration: 300,
@@ -832,6 +899,8 @@ export default function CompanionChatModal({
 
   const handleStartEdit = (item: ChatMessage) => {
     setActionMenuMessage(null);
+    setDirectionTargetMsgId(null);
+    setDirectionText('');
     setEditingMessageId(item.id);
     setInputText(item.text);
     setTimeout(() => {
@@ -1004,6 +1073,8 @@ export default function CompanionChatModal({
       } catch {}
 
       const selectedText = targetMsg.variants[targetIndex];
+      const prevText = targetMsg.text;
+      const prevActiveVariantIndex = targetMsg.activeVariantIndex;
 
       // Optimistic UI update: switch immediately on screen
       setMessages((prev) =>
@@ -1019,20 +1090,39 @@ export default function CompanionChatModal({
         })
       );
 
-      // Persist selected response to PostgreSQL backend
+      // Persist selected response to PostgreSQL backend (and roll back if rejected)
       try {
         const uId = await resolveConversationUserId(user?.id);
-        await switchChatMessageVariant(messageId, targetIndex, uId, user?.token);
+        const res = await switchChatMessageVariant(messageId, targetIndex, uId, user?.token);
+        if (!res.success) {
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === messageId
+                ? { ...m, text: prevText, activeVariantIndex: prevActiveVariantIndex }
+                : m
+            )
+          );
+        }
       } catch (err) {
         console.warn('[CompanionChat] switchChatMessageVariant network error:', err);
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === messageId
+              ? { ...m, text: prevText, activeVariantIndex: prevActiveVariantIndex }
+              : m
+          )
+        );
       }
     },
     [messages, user?.id, user?.token]
   );
 
-  const handleRegenerateBotReply = async (botMsg: ChatMessage) => {
+  const handleRegenerateBotReply = async (botMsg: ChatMessage, direction?: string) => {
     const currentPersona = activePersona || persona;
     if (isTyping || !currentPersona) return;
+    const cleanDirection = direction
+      ? direction.replace(/\s+/g, ' ').trim().slice(0, 240)
+      : '';
 
     const botIdx = messages.findIndex((m) => m.id === botMsg.id);
     if (botIdx === -1) return;
@@ -1071,6 +1161,7 @@ export default function CompanionChatModal({
         {
           client_message_id: `regen-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
           regenerate_bot_message_id: botMsg.id,
+          ...(cleanDirection ? { regenerate_direction: cleanDirection } : {}),
           edit_message_id: userMsgId,
           message: textToPrompt,
           persona_id: currentPersona.id,
@@ -1384,6 +1475,8 @@ export default function CompanionChatModal({
     if (messageTextOverride === undefined) {
       setInputText('');
       setEditingMessageId(null);
+      setDirectionTargetMsgId(null);
+      setDirectionText('');
     }
 
     const clientMsgId = `client-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`;
@@ -1555,15 +1648,57 @@ export default function CompanionChatModal({
     setReportModalVisible(true);
   };
 
+  const handleToggleDirectionBar = (botMsg: ChatMessage) => {
+    if (isTyping) return;
+    if (directionTargetMsgId === botMsg.id) {
+      setDirectionTargetMsgId(null);
+      setDirectionText('');
+      return;
+    }
+    if (editingMessageId) {
+      setEditingMessageId(null);
+      setInputText('');
+    }
+    setDirectionTargetMsgId(botMsg.id);
+    setDirectionText('');
+    setTimeout(() => {
+      directionInputRef.current?.focus();
+    }, 70);
+  };
+
+  const handleCancelDirectionBar = () => {
+    setDirectionTargetMsgId(null);
+    setDirectionText('');
+  };
+
+  const handleSubmitDirection = (overrideText?: string) => {
+    if (!directionTargetMsgId || isTyping) return;
+    const targetMsg = messages.find((m) => m.id === directionTargetMsgId);
+    const cleaned = (overrideText ?? directionText).replace(/\s+/g, ' ').trim().slice(0, 240);
+    if (!targetMsg || !cleaned) return;
+    setDirectionTargetMsgId(null);
+    setDirectionText('');
+    Keyboard.dismiss();
+    handleRegenerateBotReply(targetMsg, cleaned);
+  };
+
   const regenerateRef = useRef(handleRegenerateBotReply);
   regenerateRef.current = handleRegenerateBotReply;
+  const directionToggleRef = useRef(handleToggleDirectionBar);
+  directionToggleRef.current = handleToggleDirectionBar;
   const editRef = useRef(handleStartEdit);
   editRef.current = handleStartEdit;
   const flagRef = useRef(handleFlagBotReply);
   flagRef.current = handleFlagBotReply;
 
   const handleStableRegenerate = React.useCallback((botMsg: ChatMessage) => {
+    setDirectionTargetMsgId(null);
+    setDirectionText('');
     regenerateRef.current(botMsg);
+  }, []);
+
+  const handleStableDirectionToggle = React.useCallback((botMsg: ChatMessage) => {
+    directionToggleRef.current(botMsg);
   }, []);
 
   const handleStableEdit = React.useCallback((msg: ChatMessage) => {
@@ -1587,12 +1722,14 @@ export default function CompanionChatModal({
           item={item}
           isLastUserMsg={isLastUserMsg}
           isTyping={isTyping}
+          isDirectionTarget={directionTargetMsgId === item.id}
           currentPersonaName={currentPersonaName}
           currentPersonaImage={currentPersonaImage}
           borderColor={borderColor}
           onLongPress={handleLongPressMessage}
           onOpenMore={handleOpenMoreMenu}
           onRegenerate={handleStableRegenerate}
+          onRegenerateWithDirection={handleStableDirectionToggle}
           onEdit={handleStableEdit}
           onFlag={handleStableFlag}
           onPressFailed={handlePressFailedMessage}
@@ -1604,12 +1741,14 @@ export default function CompanionChatModal({
     [
       lastUserMessageId,
       isTyping,
+      directionTargetMsgId,
       currentPersonaName,
       currentPersonaImage,
       borderColor,
       handleLongPressMessage,
       handleOpenMoreMenu,
       handleStableRegenerate,
+      handleStableDirectionToggle,
       handleStableEdit,
       handleStableFlag,
       handlePressFailedMessage,
@@ -1886,6 +2025,79 @@ export default function CompanionChatModal({
             },
           ]}
         >
+          {directionTargetMsgId && !editingMessageId && (
+            <View style={styles.directionContainer}>
+              <View style={styles.directionHeaderRow}>
+                <View style={styles.editingBannerLeft}>
+                  <RetryPlusIcon size={13} color={borderColor} />
+                  <Text style={styles.editingBannerText}>Regenerate with direction</Text>
+                </View>
+                <TouchableOpacity
+                  onPress={handleCancelDirectionBar}
+                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                  style={styles.cancelEditBtn}
+                  accessibilityLabel="Cancel regenerate with direction"
+                >
+                  <CloseIcon size={14} color="#9CA3AF" />
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={styles.directionChipsRow}
+              >
+                {DIRECTION_QUICK_CHIPS.map((chip) => (
+                  <TouchableOpacity
+                    key={chip}
+                    style={styles.directionChip}
+                    onPress={() => handleSubmitDirection(chip)}
+                    disabled={isTyping}
+                    activeOpacity={0.75}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Regenerate direction: ${chip}`}
+                  >
+                    <Text style={styles.directionChipText}>{chip}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
+
+              <View style={styles.directionInputRow}>
+                <TextInput
+                  ref={directionInputRef}
+                  style={styles.directionTextInput}
+                  placeholder="e.g. be more sarcastic..."
+                  placeholderTextColor="#71717A"
+                  value={directionText}
+                  onChangeText={setDirectionText}
+                  maxLength={240}
+                  returnKeyType="send"
+                  onSubmitEditing={() => handleSubmitDirection()}
+                  blurOnSubmit={false}
+                />
+                <TouchableOpacity
+                  style={[
+                    styles.directionSendBtn,
+                    directionText.trim()
+                      ? { backgroundColor: '#3F3F46', borderColor: '#52525B' }
+                      : styles.directionSendBtnDisabled,
+                  ]}
+                  onPress={() => handleSubmitDirection()}
+                  disabled={!directionText.trim() || isTyping}
+                  activeOpacity={0.75}
+                  accessibilityRole="button"
+                  accessibilityLabel="Send regenerate direction"
+                >
+                  <ChatSendIcon
+                    size={15}
+                    color={directionText.trim() ? '#FFFFFF' : '#71717A'}
+                  />
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
           {editingMessageId && (
             <View style={styles.editingBanner}>
               <View style={styles.editingBannerLeft}>
@@ -2632,6 +2844,68 @@ const styles = StyleSheet.create({
   },
   cancelEditBtn: {
     padding: 2,
+  },
+  directionContainer: {
+    marginBottom: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    backgroundColor: '#1C1C1F',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#323238',
+    gap: 8,
+  },
+  directionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  directionChipsRow: {
+    flexDirection: 'row',
+    gap: 6,
+    paddingVertical: 1,
+  },
+  directionChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 999,
+    backgroundColor: '#27272B',
+    borderWidth: 1,
+    borderColor: '#38383E',
+  },
+  directionChipText: {
+    fontSize: 12,
+    color: '#E4E4E7',
+    fontWeight: '500',
+  },
+  directionInputRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  directionTextInput: {
+    flex: 1,
+    backgroundColor: '#141416',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#38383F',
+    paddingHorizontal: 12,
+    paddingVertical: Platform.OS === 'ios' ? 9 : 7,
+    color: '#FFFFFF',
+    fontSize: 14,
+  },
+  directionSendBtn: {
+    width: 36,
+    height: 36,
+    borderRadius: 12,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  directionSendBtnDisabled: {
+    backgroundColor: '#242428',
+    borderColor: '#303036',
+    opacity: 0.65,
   },
   userTimestampText: {
     color: 'rgba(255, 255, 255, 0.75)',

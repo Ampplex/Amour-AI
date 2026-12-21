@@ -346,6 +346,7 @@ def generate_companion_reply(
     story_tone: str = "default",
     is_regenerate: bool = False,
     rejected_variants: list[str] | None = None,
+    regenerate_direction: str = "",
 ) -> dict:
     """
     Single-prompt AI persona response generation.
@@ -413,6 +414,7 @@ def generate_companion_reply(
         )
 
     autonomous_streak = _count_trailing_assistant_streak(conversation_history) if is_autonomous else 0
+    clean_direction = " ".join((regenerate_direction or "").split())[:240] if is_regenerate else ""
 
     system_prompt = build_roleplay_system_prompt(
         persona_name=persona_name,
@@ -435,6 +437,7 @@ def generate_companion_reply(
         autonomous_streak=autonomous_streak,
         conflict_stage=next_conflict_stage,
         started_in_conflict=started_in_conflict,
+        regenerate_direction=clean_direction,
     )
 
     # 3 & 4. Direct LLM call with fallback model chain & TPM-safe token runways
@@ -448,6 +451,9 @@ def generate_companion_reply(
     else:
         # 1024 tokens (~2.5x observed average output) avoids over-reserving Groq TPM upfront
         target_max_tokens = 1024
+
+    if is_regenerate and clean_direction:
+        target_max_tokens = max(target_max_tokens, 1024)
 
     recent_assistant_texts = [
         turn["content"].strip()
@@ -465,16 +471,47 @@ def generate_companion_reply(
 
     reply = ""
     successful_model = None
+    retry_rejected = list(clean_rejected)
 
     for attempt_idx, cue in enumerate(cues_to_try):
+        attempt_system_prompt = system_prompt
+        if is_regenerate and attempt_idx > 0 and retry_rejected != clean_rejected:
+            attempt_system_prompt = build_roleplay_system_prompt(
+                persona_name=persona_name,
+                persona_age=persona_age,
+                persona_tagline=persona_tagline,
+                greeting=greeting,
+                memory_prompt=memory_prompt,
+                user_name=user_clean_name,
+                client_time=client_time,
+                client_timezone=client_timezone,
+                memory_context=memory_context,
+                current_message=clean_msg,
+                has_history=bool(conversation_history),
+                allow_user_name=allow_name,
+                reply_length=reply_length,
+                is_autonomous_continue=is_autonomous,
+                story_tone=clean_tone,
+                is_regenerate=is_regenerate,
+                rejected_variants=retry_rejected,
+                autonomous_streak=autonomous_streak,
+                conflict_stage=next_conflict_stage,
+                started_in_conflict=started_in_conflict,
+                regenerate_direction=clean_direction,
+            )
+
         messages = _build_conversation_messages(
-            system_prompt=system_prompt,
+            system_prompt=attempt_system_prompt,
             conversation_history=conversation_history,
             message=clean_msg,
             is_autonomous=is_autonomous,
             autonomous_cue=cue or AUTONOMOUS_NEXT_BEAT_CUE,
         )
-        if is_regenerate:
+        if is_regenerate and clean_direction:
+            temp = 0.88 if attempt_idx == 0 else 0.95
+            freq_pen = 0.35 if attempt_idx == 0 else 0.5
+            pres_pen = 0.4 if attempt_idx == 0 else 0.55
+        elif is_regenerate:
             temp = 1.0 if attempt_idx == 0 else 1.08
             freq_pen = 0.45 if attempt_idx == 0 else 0.65
             pres_pen = 0.6 if attempt_idx == 0 else 0.75
@@ -507,11 +544,13 @@ def generate_companion_reply(
         successful_model = attempt_model
 
         has_silence_leak = is_autonomous and bool(_AUTONOMOUS_LEAK_PATTERN.search(candidate_reply))
-        echo_targets = (recent_assistant_texts if is_autonomous else []) + (clean_rejected if is_regenerate else [])
+        echo_targets = (recent_assistant_texts if is_autonomous else []) + (retry_rejected if is_regenerate else [])
         has_echo_leak = bool(echo_targets) and _is_echoing_previous_reply(candidate_reply, echo_targets)
 
         if not has_silence_leak and not has_echo_leak:
             break
+        if is_regenerate and has_echo_leak and candidate_reply:
+            retry_rejected.append(candidate_reply)
         logger.info(
             "Reply triggered retry guard (autonomous=%s, regenerate=%s, silence_leak=%s, echo_leak=%s).",
             is_autonomous,

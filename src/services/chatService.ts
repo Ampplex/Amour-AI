@@ -44,6 +44,7 @@ export interface SendMessagePayload {
   client_message_id?: string;
   edit_message_id?: string;
   regenerate_bot_message_id?: string;
+  regenerate_direction?: string;
   message: string;
   persona_id: string;
   persona_name: string;

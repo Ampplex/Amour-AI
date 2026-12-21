@@ -242,6 +242,35 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertEqual(baseline.split(marker)[0], reconciled.split(marker)[0])
         self.assertEqual(stage_2.split(marker)[0], stage_1.split(marker)[0])
 
+    def test_regenerate_with_direction_injects_ooc_steering_in_turn_tail(self):
+        prompt = self._build_sample(
+            is_regenerate=True,
+            regenerate_direction='  be more   "sarcastic" \n and dramatic  ',
+            rejected_variants=["First line.\nSecond line."],
+        )
+        prefix, turn_tail = prompt.split("--- THIS TURN ---")
+        self.assertNotIn("Regenerate with user direction", prefix)
+        self.assertIn("Regenerate with user direction (OOC steering note):", turn_tail)
+        self.assertIn("be more 'sarcastic' and dramatic", turn_tail)
+        self.assertIn("Never mention, quote, or reply to this instruction", turn_tail)
+        self.assertIn("First line.", turn_tail)
+        self.assertNotIn("Second line.", turn_tail)
+
+    def test_regenerate_direction_ignored_on_normal_turn_and_truncated(self):
+        normal_prompt = self._build_sample(
+            is_regenerate=False,
+            regenerate_direction="be more sarcastic",
+        )
+        self.assertNotIn("Regenerate with user direction", normal_prompt)
+
+        long_dir = "a" * 400
+        regen_prompt = self._build_sample(
+            is_regenerate=True,
+            regenerate_direction=long_dir,
+        )
+        self.assertIn(f'"{long_dir[:240]}"', regen_prompt)
+        self.assertNotIn("a" * 241, regen_prompt)
+
 
 class ToneTrackerParsingTests(SimpleTestCase):
     def test_extract_tone_label_handles_wrapped_and_punctuated_outputs(self):
@@ -1164,3 +1193,28 @@ class GeneratorAndClientTests(SimpleTestCase):
         self.assertTrue(res["success"])
         system_sent = mock_call.call_args.kwargs["messages"][0]["content"]
         self.assertIn("move to a fresh spot in the setting", system_sent)
+
+    @patch("response_generator.generator.store_memory_for_user")
+    @patch("response_generator.generator.retrieve_context_for_user", return_value="")
+    @patch("response_generator.generator.call_llm", return_value=("*I smirk.* Oh, really?", "test-model"))
+    def test_generate_companion_reply_with_direction_adjusts_sampling_and_does_not_store_direction(
+        self, mock_call_llm, _mock_retrieve, mock_store
+    ):
+        result = generate_companion_reply(
+            message="Why did you do that?",
+            namespace="ns-test",
+            reply_length="short",
+            is_regenerate=True,
+            rejected_variants=["I had no choice."],
+            regenerate_direction="be more sarcastic and longer",
+            persist_exchange_to_memory=True,
+        )
+        self.assertTrue(result["success"])
+        _, kwargs = mock_call_llm.call_args
+        self.assertEqual(kwargs["max_tokens"], 1024)
+        self.assertEqual(kwargs["temperature"], 0.88)
+        self.assertEqual(kwargs["frequency_penalty"], 0.35)
+        self.assertEqual(kwargs["presence_penalty"], 0.4)
+
+        stored_text = mock_store.call_args[0][0]
+        self.assertNotIn("be more sarcastic", stored_text)
