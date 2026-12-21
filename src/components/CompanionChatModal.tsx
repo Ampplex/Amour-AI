@@ -765,7 +765,17 @@ export default function CompanionChatModal({
   const cacheSyncReadyRef = useRef<boolean>(false);
   const chatInputRef = useRef<any>(null);
   const directionInputRef = useRef<any>(null);
+  const regenInFlightRef = useRef<boolean>(false);
+  const pendingVariantSwitchRef = useRef<Promise<void> | null>(null);
   const spinAnim = useRef(new Animated.Value(0)).current;
+
+  const waitForPendingVariantSwitch = React.useCallback(async () => {
+    const pending = pendingVariantSwitchRef.current;
+    if (!pending) return;
+    try {
+      await pending;
+    } catch {}
+  }, []);
 
   const scrollToBottom = React.useCallback((animated: boolean) => {
     const responder = flatListRef.current?.getScrollResponder?.() as
@@ -1090,11 +1100,28 @@ export default function CompanionChatModal({
         })
       );
 
-      // Persist selected response to PostgreSQL backend (and roll back if rejected)
-      try {
-        const uId = await resolveConversationUserId(user?.id);
-        const res = await switchChatMessageVariant(messageId, targetIndex, uId, user?.token);
-        if (!res.success) {
+      // Persist selected response to PostgreSQL backend sequentially (and roll back if rejected)
+      const prevPending = pendingVariantSwitchRef.current;
+      const switchTask = (async () => {
+        if (prevPending) {
+          try {
+            await prevPending;
+          } catch {}
+        }
+        try {
+          const uId = await resolveConversationUserId(user?.id);
+          const res = await switchChatMessageVariant(messageId, targetIndex, uId, user?.token);
+          if (!res.success) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === messageId
+                  ? { ...m, text: prevText, activeVariantIndex: prevActiveVariantIndex }
+                  : m
+              )
+            );
+          }
+        } catch (err) {
+          console.warn('[CompanionChat] switchChatMessageVariant network error:', err);
           setMessages((prev) =>
             prev.map((m) =>
               m.id === messageId
@@ -1103,23 +1130,20 @@ export default function CompanionChatModal({
             )
           );
         }
-      } catch (err) {
-        console.warn('[CompanionChat] switchChatMessageVariant network error:', err);
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.id === messageId
-              ? { ...m, text: prevText, activeVariantIndex: prevActiveVariantIndex }
-              : m
-          )
-        );
-      }
+      })();
+      pendingVariantSwitchRef.current = switchTask;
+      switchTask.finally(() => {
+        if (pendingVariantSwitchRef.current === switchTask) {
+          pendingVariantSwitchRef.current = null;
+        }
+      });
     },
     [messages, user?.id, user?.token]
   );
 
   const handleRegenerateBotReply = async (botMsg: ChatMessage, direction?: string) => {
     const currentPersona = activePersona || persona;
-    if (isTyping || !currentPersona) return;
+    if (regenInFlightRef.current || isTyping || !currentPersona) return;
     const cleanDirection = direction
       ? direction.replace(/\s+/g, ' ').trim().slice(0, 240)
       : '';
@@ -1138,6 +1162,7 @@ export default function CompanionChatModal({
     const textToPrompt = precedingUserMsg ? precedingUserMsg.text : currentPersona.greeting;
     const userMsgId = precedingUserMsg ? precedingUserMsg.id : undefined;
 
+    regenInFlightRef.current = true;
     setIsTyping(true);
     setTimeout(() => {
       scrollToBottom(true);
@@ -1156,6 +1181,7 @@ export default function CompanionChatModal({
     const userDisplayName = (user?.name ? user.name.trim().split(' ')[0] : '') || user?.given_name || user?.name || '';
 
     try {
+      await waitForPendingVariantSwitch();
       const conversationUserId = await resolveConversationUserId(user?.id);
       const data = await sendChatMessage(
         {
@@ -1204,6 +1230,7 @@ export default function CompanionChatModal({
       console.warn('[CompanionChat] Regeneration error:', err);
       showAlert('Error', 'Network error regenerating response.', [{ text: 'OK' }], 'warning');
     } finally {
+      regenInFlightRef.current = false;
       setIsTyping(false);
     }
   };
@@ -1530,6 +1557,7 @@ export default function CompanionChatModal({
     const userDisplayName = (user?.name ? user.name.trim().split(' ')[0] : '') || user?.given_name || user?.name || '';
 
     try {
+      await waitForPendingVariantSwitch();
       const conversationUserId = await resolveConversationUserId(user?.id);
       const data = await sendChatMessage(
         {
@@ -1672,7 +1700,7 @@ export default function CompanionChatModal({
   };
 
   const handleSubmitDirection = (overrideText?: string) => {
-    if (!directionTargetMsgId || isTyping) return;
+    if (!directionTargetMsgId || isTyping || regenInFlightRef.current) return;
     const targetMsg = messages.find((m) => m.id === directionTargetMsgId);
     const cleaned = (overrideText ?? directionText).replace(/\s+/g, ' ').trim().slice(0, 240);
     if (!targetMsg || !cleaned) return;
