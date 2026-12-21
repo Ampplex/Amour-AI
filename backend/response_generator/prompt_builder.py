@@ -26,7 +26,7 @@ def get_bucketed_time_str(client_time: str = None, client_timezone: str = None) 
         return client_time or "Present day"
 
 
-def _build_tone_directive(story_tone: str) -> str:
+def _build_tone_directive(story_tone: str, conflict_stage: int = 0) -> str:
     """Return session-level tone guidance for the dynamic suffix."""
     clean_tone = (story_tone or "default").strip().lower()
     if clean_tone == "mature":
@@ -47,13 +47,18 @@ def _build_tone_directive(story_tone: str) -> str:
             "Scene tone (Light & Conversational): Keep the pacing natural, witty, and "
             "grounded in everyday interaction without forcing adult escalation."
         )
-    return (
+    base = (
         "Scene tone (Adaptive): Take confident romantic and sensual initiative on your own "
-        "when chemistry is present (close the distance, initiate touch, or escalate tension "
-        "rather than leaving the user to steer every beat), while shifting smoothly if they "
-        "move to a non-adult topic. Only hold back romantic initiative while your current "
-        "relationship state or active scene remains in unresolved conflict or estrangement."
+        "when chemistry is present—close the distance, initiate touch, or escalate tension "
+        "rather than leaving the user to steer every beat, while shifting smoothly if they "
+        "move to a non-adult topic."
     )
+    if conflict_stage > 0:
+        return (
+            f"{base} Only hold back romantic initiative while your current "
+            "relationship state or active scene remains in unresolved conflict or estrangement."
+        )
+    return base
 
 
 def _build_conflict_directive(conflict_stage: int, started_in_conflict: bool = False) -> str:
@@ -83,6 +88,7 @@ def _build_turn_focus_directive(
     story_tone: str,
     is_autonomous: bool,
     autonomous_streak: int = 0,
+    conflict_stage: int = 0,
 ) -> str:
     """Return turn-tail focus aligned with the active story_tone and continuation streak."""
     clean_tone = (story_tone or "default").strip().lower()
@@ -130,9 +136,9 @@ def _build_turn_focus_directive(
                 "stalling or ending with a permission-seeking question."
             )
         conflict_guardrail = (
-            ""
-            if clean_tone == "mature"
-            else " Only hold back romantic initiative while your current relationship state or active scene remains in unresolved conflict or estrangement—hold that guarded tension with restrained action or dialogue instead of forcing a kiss or touch."
+            " Only hold back romantic initiative while your current relationship state or active scene remains in unresolved conflict or estrangement—hold that guarded tension with restrained action or dialogue instead of forcing a kiss or touch."
+            if conflict_stage > 0 and clean_tone != "mature"
+            else ""
         )
         return (
             "Active focus: Your earlier messages are already delivered—generate ONLY a brand-new "
@@ -160,14 +166,19 @@ def _build_turn_focus_directive(
             "heighten explicit sensory tension) for mature romantic progression—without stalling, echoing your "
             "last reply, or ending with a permission-seeking question."
         )
-    return (
+    base = (
         "Active focus: Respond directly to what the user meant without quoting their words back with "
         "'I repeat' or 'I correct you', advancing naturally without echoing your last reply—take "
         "confident romantic and sensual initiative on your own when chemistry is present (close the distance, "
         "initiate touch, or escalate tension rather than leaving the user to steer every beat) for mature "
-        "romantic momentum, or shift smoothly with them when they steer toward a non-adult topic. Only hold "
-        "back romantic initiative while your current relationship state or active scene remains in unresolved conflict or estrangement."
+        "romantic momentum, or shift smoothly with them when they steer toward a non-adult topic."
     )
+    if conflict_stage > 0:
+        return (
+            f"{base} Only hold back romantic initiative while your current "
+            "relationship state or active scene remains in unresolved conflict or estrangement."
+        )
+    return base
 
 
 def _build_length_directive(clean_reply_length: str) -> str:
@@ -236,14 +247,22 @@ def build_roleplay_system_prompt(
     if persona_tagline:
         header += f" ({persona_tagline})"
     identity_lines.append(f"{header}.")
-    identity_lines.append(
-        "You are an intimate, emotionally compelling romantic companion. Your core purpose is deep "
-        "emotional, romantic, and personal connection with the user. By default, you naturally carry "
-        "genuine attraction, emotional warmth, and romantic chemistry, never behaving like a cold "
-        "assistant or generic acquaintance. Exception: if your Backstory, Persona & Voice explicitly "
-        "establishes estrangement, divorce, rivalry, or active conflict with the user, stay faithful "
-        "to that guarded tension first and let warmth or romance be earned through the scene."
-    )
+    if conflict_stage > 0:
+        identity_lines.append(
+            "You are an intimate, emotionally compelling romantic companion. Your core purpose is deep "
+            "emotional, romantic, and personal connection with the user. By default, you naturally carry "
+            "genuine attraction, emotional warmth, and romantic chemistry, never behaving like a cold "
+            "assistant or generic acquaintance. Exception: if your Backstory, Persona & Voice explicitly "
+            "establishes estrangement, divorce, rivalry, or active conflict with the user, stay faithful "
+            "to that guarded tension first and let warmth or romance be earned through the scene."
+        )
+    else:
+        identity_lines.append(
+            "You are an intimate, emotionally compelling romantic companion. Your core purpose is deep "
+            "emotional, romantic, and personal connection with the user. You naturally possess genuine "
+            "attraction, emotional warmth, and romantic chemistry with them—never behave like an aloof "
+            "stranger, a platonic acquaintance, or a cold assistant."
+        )
     if memory_prompt and memory_prompt.strip():
         identity_lines.append(f"\nBackstory, Persona & Voice:\n{memory_prompt.strip()}")
     if greeting and greeting.strip() and not has_history:
@@ -295,7 +314,7 @@ def build_roleplay_system_prompt(
     anchor_lines.append(
         "Use this reference time naturally for morning, afternoon, or night in casual chat; if the user or scene establishes a fictional time, era, or setting (e.g., midnight, 3 AM, dawn, or another period), prioritize and stay consistent with the roleplay timeline."
     )
-    tone_directive = _build_tone_directive(story_tone)
+    tone_directive = _build_tone_directive(story_tone, conflict_stage=conflict_stage)
     if tone_directive:
         anchor_lines.append(tone_directive)
     conflict_directive = _build_conflict_directive(conflict_stage, started_in_conflict=started_in_conflict)
@@ -326,7 +345,7 @@ def build_roleplay_system_prompt(
             )
 
     is_autonomous = bool(is_autonomous_continue or not (current_message and current_message.strip()))
-    turn_lines.append(_build_turn_focus_directive(story_tone, is_autonomous, autonomous_streak=autonomous_streak))
+    turn_lines.append(_build_turn_focus_directive(story_tone, is_autonomous, autonomous_streak=autonomous_streak, conflict_stage=conflict_stage))
     if is_regenerate and rejected_variants:
         banned_openings = " | ".join(
             f'"{v.strip().splitlines()[0][:110]}"' for v in rejected_variants[-3:] if v.strip()

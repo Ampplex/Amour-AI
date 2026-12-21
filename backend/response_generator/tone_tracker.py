@@ -219,12 +219,13 @@ def classify_initial_conflict_stage_with_bedrock(
         {
             "role": "system",
             "content": (
-                "You classify whether an AI companion roleplay persona starts in active conflict/estrangement with the user.\n"
+                "You classify whether an AI companion roleplay persona starts in active, unresolved conflict/estrangement with the user.\n"
                 "Output ONLY a single digit: 0 or 2.\n"
-                "- 2: The backstory or opening scene explicitly starts with divorce, estrangement, separation, betrayal, "
-                "deep resentment, bitter rivalry, hostility, or unresolved conflict toward the user.\n"
-                "- 0: Romantic, affectionate, devoted, flirty, shy, playful, friendly, neutral, or sparse/ambiguous backstories.\n"
-                "Reply with ONLY '0' or '2'."
+                "- 2: ONLY when the backstory or opening scene explicitly starts with active, unresolved divorce, estrangement, "
+                "separation, betrayal, deep resentment, cold hostility, or bitter conflict toward the user.\n"
+                "- 0: Everything else—romantic, affectionate, devoted, flirty, shy, playful teasing, grumpy-but-smitten bosses, "
+                "flirty rivals, resolved past drama, friendly, neutral, or sparse/ambiguous backstories.\n"
+                "When in doubt, output 0. Reply with ONLY '0' or '2'."
             ),
         },
         {

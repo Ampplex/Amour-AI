@@ -202,18 +202,25 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertNotEqual(streak_2.split("--- this turn ---")[1], streak_3.split("--- this turn ---")[1])
 
     def test_default_prompt_allows_estrangement_and_conflict_exception(self):
-        prompt = self._build_sample(story_tone="default", is_autonomous_continue=False).lower()
-        self.assertNotIn("never behave like an aloof stranger", prompt)
-        self.assertIn("by default, you naturally carry genuine attraction", prompt)
-        self.assertIn("estrangement, divorce, rivalry, or active conflict", prompt)
-        self.assertIn("unresolved conflict or estrangement", prompt)
-        # Ensure turn focus tail also carries the conflict/estrangement exception
-        turn_tail = prompt.split("--- this turn ---")[1]
+        # Baseline (conflict_stage=0, started_in_conflict=False) keeps original romantic wording byte-for-byte
+        baseline = self._build_sample(story_tone="default", is_autonomous_continue=False, conflict_stage=0).lower()
+        self.assertIn("never behave like an aloof stranger", baseline)
+        self.assertNotIn("unresolved conflict or estrangement", baseline)
+
+        # Active conflict (conflict_stage > 0) swaps in the estrangement/conflict exception
+        conflict_prompt = self._build_sample(story_tone="default", is_autonomous_continue=False, conflict_stage=2).lower()
+        self.assertNotIn("never behave like an aloof stranger", conflict_prompt)
+        self.assertIn("by default, you naturally carry genuine attraction", conflict_prompt)
+        self.assertIn("estrangement, divorce, rivalry, or active conflict", conflict_prompt)
+        self.assertIn("unresolved conflict or estrangement", conflict_prompt)
+        turn_tail = conflict_prompt.split("--- this turn ---")[1]
         self.assertIn("unresolved conflict or estrangement", turn_tail)
 
-        default_auto_tail = self._build_sample(story_tone="default", is_autonomous_continue=True).lower().split("--- this turn ---")[1]
-        mature_auto_tail = self._build_sample(story_tone="mature", is_autonomous_continue=True).lower().split("--- this turn ---")[1]
-        self.assertIn("unresolved conflict or estrangement", default_auto_tail)
+        default_auto_base = self._build_sample(story_tone="default", is_autonomous_continue=True, conflict_stage=0).lower().split("--- this turn ---")[1]
+        default_auto_conflict = self._build_sample(story_tone="default", is_autonomous_continue=True, conflict_stage=2).lower().split("--- this turn ---")[1]
+        mature_auto_tail = self._build_sample(story_tone="mature", is_autonomous_continue=True, conflict_stage=2).lower().split("--- this turn ---")[1]
+        self.assertNotIn("unresolved conflict or estrangement", default_auto_base)
+        self.assertIn("unresolved conflict or estrangement", default_auto_conflict)
         self.assertNotIn("unresolved conflict or estrangement", mature_auto_tail)
 
     def test_conflict_directive_stages_and_kv_cache_safety(self):
@@ -230,11 +237,10 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertIn("Reconciled", reconciled)
         self.assertIn("Do not reset to acting cold", reconciled)
 
-        # Static prefix (Section 1) stays identical across all conflict stages for KV-cache reuse
+        # Section 1 stays identical within conflict (2/1) and within non-conflict (0/reconciled) for KV-cache reuse
         marker = "--- CONVERSATION CONTEXT ---"
-        self.assertEqual(baseline.split(marker)[0], stage_2.split(marker)[0])
+        self.assertEqual(baseline.split(marker)[0], reconciled.split(marker)[0])
         self.assertEqual(stage_2.split(marker)[0], stage_1.split(marker)[0])
-        self.assertEqual(stage_1.split(marker)[0], reconciled.split(marker)[0])
 
 
 class ToneTrackerParsingTests(SimpleTestCase):
