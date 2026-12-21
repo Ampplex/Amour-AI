@@ -50,7 +50,7 @@ services:
     name: closi-web
     runtime: static
     rootDir: web
-    buildCommand: "npm ci && npm run build"
+    buildCommand: "npm install --no-audit --no-fund && npm run build"
     staticPublishPath: dist/web/browser
     routes:
       - type: rewrite
