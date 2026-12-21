@@ -313,6 +313,16 @@ function CopyIcon({ size = 14, color = '#FFFFFF' }: { size?: number; color?: str
   );
 }
 
+function MoreDotsIcon({ size = 15, color = '#D4D4D8' }: { size?: number; color?: string }) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+      <Circle cx="5" cy="12" r="1.8" fill={color} />
+      <Circle cx="12" cy="12" r="1.8" fill={color} />
+      <Circle cx="19" cy="12" r="1.8" fill={color} />
+    </Svg>
+  );
+}
+
 interface ChatMessage {
   id: string;
   sender: 'user' | 'bot';
@@ -384,10 +394,15 @@ function areMessageSnapshotsEqual(a: ChatMessage[], b: ChatMessage[]): boolean {
 interface ChatMessageBubbleProps {
   item: ChatMessage;
   isLastUserMsg: boolean;
+  isTyping: boolean;
   currentPersonaName: string;
   currentPersonaImage?: string;
   borderColor: string;
   onLongPress: (item: ChatMessage) => void;
+  onOpenMore: (item: ChatMessage) => void;
+  onRegenerate: (item: ChatMessage) => void;
+  onEdit: (item: ChatMessage) => void;
+  onFlag: (item: ChatMessage) => void;
   onPressFailed: (item: ChatMessage) => void;
   onOpenDetails: () => void;
   onSwitchVariant: (botMessageId: string, targetIndex: number) => void;
@@ -397,10 +412,15 @@ const ChatMessageBubble = React.memo(
   function ChatMessageBubble({
     item,
     isLastUserMsg,
+    isTyping,
     currentPersonaName,
     currentPersonaImage,
     borderColor,
     onLongPress,
+    onOpenMore,
+    onRegenerate,
+    onEdit,
+    onFlag,
     onPressFailed,
     onOpenDetails,
     onSwitchVariant,
@@ -495,61 +515,110 @@ const ChatMessageBubble = React.memo(
               </View>
             </TouchableOpacity>
 
-            {variantCount > 1 && (
-              <View style={styles.variantNavRow}>
-                <TouchableOpacity
-                  style={[
-                    styles.variantRectBtn,
-                    currentVariantIdx === 0 && styles.variantRectBtnDisabled,
-                  ]}
-                  onPress={() =>
-                    onSwitchVariant(item.id, currentVariantIdx - 1)
-                  }
-                  disabled={currentVariantIdx === 0}
-                  activeOpacity={0.7}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  accessibilityLabel="Previous response"
-                >
-                  <Text
+            <View style={styles.botActionsBar}>
+              <TouchableOpacity
+                style={[styles.botActionBtn, isTyping && styles.botActionBtnDisabled]}
+                onPress={() => onRegenerate(item)}
+                disabled={isTyping}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Regenerate response"
+              >
+                <RetryIcon size={13} color="#D4D4D8" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.botActionBtn, isTyping && styles.botActionBtnDisabled]}
+                onPress={() => onEdit(item)}
+                disabled={isTyping}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Edit response"
+              >
+                <EditIcon size={13} color="#D4D4D8" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.botActionBtn, isTyping && styles.botActionBtnDisabled]}
+                onPress={() => onFlag(item)}
+                disabled={isTyping}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="Report AI response"
+              >
+                <FlagIcon size={13} color="#D4D4D8" />
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.botActionBtn}
+                onPress={() => onOpenMore(item)}
+                activeOpacity={0.7}
+                hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+                accessibilityRole="button"
+                accessibilityLabel="More message options"
+              >
+                <MoreDotsIcon size={15} color="#D4D4D8" />
+              </TouchableOpacity>
+
+              {variantCount > 1 && (
+                <View style={styles.variantNavRow}>
+                  <TouchableOpacity
                     style={[
-                      styles.variantArrowText,
-                      currentVariantIdx === 0 && styles.variantArrowTextDisabled,
+                      styles.variantRectBtn,
+                      currentVariantIdx === 0 && styles.variantRectBtnDisabled,
                     ]}
+                    onPress={() =>
+                      onSwitchVariant(item.id, currentVariantIdx - 1)
+                    }
+                    disabled={currentVariantIdx === 0}
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Previous response"
                   >
-                    {'<'}
+                    <Text
+                      style={[
+                        styles.variantArrowText,
+                        currentVariantIdx === 0 && styles.variantArrowTextDisabled,
+                      ]}
+                    >
+                      {'<'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <Text style={styles.variantCounterText}>
+                    {currentVariantIdx + 1} / {variantCount}
                   </Text>
-                </TouchableOpacity>
 
-                <Text style={styles.variantCounterText}>
-                  {currentVariantIdx + 1} / {variantCount}
-                </Text>
-
-                <TouchableOpacity
-                  style={[
-                    styles.variantRectBtn,
-                    currentVariantIdx >= variantCount - 1 &&
-                      styles.variantRectBtnDisabled,
-                  ]}
-                  onPress={() =>
-                    onSwitchVariant(item.id, currentVariantIdx + 1)
-                  }
-                  disabled={currentVariantIdx >= variantCount - 1}
-                  activeOpacity={0.7}
-                  hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-                  accessibilityLabel="Next response"
-                >
-                  <Text
+                  <TouchableOpacity
                     style={[
-                      styles.variantArrowText,
+                      styles.variantRectBtn,
                       currentVariantIdx >= variantCount - 1 &&
-                        styles.variantArrowTextDisabled,
+                        styles.variantRectBtnDisabled,
                     ]}
+                    onPress={() =>
+                      onSwitchVariant(item.id, currentVariantIdx + 1)
+                    }
+                    disabled={currentVariantIdx >= variantCount - 1}
+                    activeOpacity={0.7}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    accessibilityLabel="Next response"
                   >
-                    {'>'}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
+                    <Text
+                      style={[
+                        styles.variantArrowText,
+                        currentVariantIdx >= variantCount - 1 &&
+                          styles.variantArrowTextDisabled,
+                      ]}
+                    >
+                      {'>'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
+            </View>
           </View>
         )}
       </View>
@@ -564,6 +633,7 @@ const ChatMessageBubble = React.memo(
       prev.item.activeVariantIndex === next.item.activeVariantIndex &&
       prev.item.variants?.length === next.item.variants?.length &&
       prev.isLastUserMsg === next.isLastUserMsg &&
+      prev.isTyping === next.isTyping &&
       prev.currentPersonaName === next.currentPersonaName &&
       prev.currentPersonaImage === next.currentPersonaImage &&
       prev.borderColor === next.borderColor
@@ -1468,6 +1538,42 @@ export default function CompanionChatModal({
     setActionMenuMessage(item);
   }, []);
 
+  const handleOpenMoreMenu = React.useCallback((item: ChatMessage) => {
+    setActionMenuMessage(item);
+  }, []);
+
+  const handleFlagBotReply = (botMsg: ChatMessage) => {
+    const currentPersona = activePersona || persona;
+    if (!currentPersona) return;
+    setReportTarget({
+      contentType: 'message',
+      contentId: botMsg.id,
+      personaId: currentPersona.id,
+      personaName: currentPersona.name,
+      reportedText: botMsg.text,
+    });
+    setReportModalVisible(true);
+  };
+
+  const regenerateRef = useRef(handleRegenerateBotReply);
+  regenerateRef.current = handleRegenerateBotReply;
+  const editRef = useRef(handleStartEdit);
+  editRef.current = handleStartEdit;
+  const flagRef = useRef(handleFlagBotReply);
+  flagRef.current = handleFlagBotReply;
+
+  const handleStableRegenerate = React.useCallback((botMsg: ChatMessage) => {
+    regenerateRef.current(botMsg);
+  }, []);
+
+  const handleStableEdit = React.useCallback((msg: ChatMessage) => {
+    editRef.current(msg);
+  }, []);
+
+  const handleStableFlag = React.useCallback((botMsg: ChatMessage) => {
+    flagRef.current(botMsg);
+  }, []);
+
   const handleOpenDetails = React.useCallback(() => {
     setIsDetailModalOpen(true);
   }, []);
@@ -1480,10 +1586,15 @@ export default function CompanionChatModal({
         <ChatMessageBubble
           item={item}
           isLastUserMsg={isLastUserMsg}
+          isTyping={isTyping}
           currentPersonaName={currentPersonaName}
           currentPersonaImage={currentPersonaImage}
           borderColor={borderColor}
           onLongPress={handleLongPressMessage}
+          onOpenMore={handleOpenMoreMenu}
+          onRegenerate={handleStableRegenerate}
+          onEdit={handleStableEdit}
+          onFlag={handleStableFlag}
           onPressFailed={handlePressFailedMessage}
           onOpenDetails={handleOpenDetails}
           onSwitchVariant={handleSwitchVariant}
@@ -1492,10 +1603,15 @@ export default function CompanionChatModal({
     },
     [
       lastUserMessageId,
+      isTyping,
       currentPersonaName,
       currentPersonaImage,
       borderColor,
       handleLongPressMessage,
+      handleOpenMoreMenu,
+      handleStableRegenerate,
+      handleStableEdit,
+      handleStableFlag,
       handlePressFailedMessage,
       handleOpenDetails,
       handleSwitchVariant,
@@ -1925,82 +2041,7 @@ export default function CompanionChatModal({
                   </>
                 )}
 
-                {/* 3. Bot-specific actions */}
-                {actionMenuMessage.sender === 'bot' && (
-                  <>
-                    <TouchableOpacity
-                      style={styles.igActionRow}
-                      activeOpacity={0.7}
-                      onPress={() => {
-                        const botMsg = actionMenuMessage;
-                        setActionMenuMessage(null);
-                        handleStartEdit(botMsg);
-                      }}
-                      disabled={isTyping}
-                    >
-                      <View style={styles.igActionRowLeft}>
-                        <View style={styles.igActionIconCircle}>
-                          <EditIcon size={14} color="#FFFFFF" />
-                        </View>
-                        <Text style={styles.igActionText}>Edit Response</Text>
-                      </View>
-                    </TouchableOpacity>
-
-                    <View style={styles.igActionDivider} />
-
-                    <TouchableOpacity
-                      style={styles.igActionRow}
-                      activeOpacity={0.7}
-                      onPress={() => {
-                        const botMsg = actionMenuMessage;
-                        setActionMenuMessage(null);
-                        handleRegenerateBotReply(botMsg);
-                      }}
-                      disabled={isTyping}
-                    >
-                      <View style={styles.igActionRowLeft}>
-                        <View style={styles.igActionIconCircle}>
-                          <RetryIcon size={14} color="#FFFFFF" />
-                        </View>
-                        <Text style={styles.igActionText}>Regenerate Response</Text>
-                      </View>
-                    </TouchableOpacity>
-
-                    <View style={styles.igActionDivider} />
-
-                    {/* NEW: Report AI Response (Google Play AI Content Policy) */}
-                    <TouchableOpacity
-                      style={styles.igActionRow}
-                      activeOpacity={0.7}
-                      onPress={() => {
-                        const botMsg = actionMenuMessage;
-                        setActionMenuMessage(null);
-                        setReportTarget({
-                          contentType: 'message',
-                          contentId: botMsg.id,
-                          personaId: currentPersona.id,
-                          personaName: currentPersona.name,
-                          reportedText: botMsg.text,
-                        });
-                        setReportModalVisible(true);
-                      }}
-                      disabled={isTyping}
-                    >
-                      <View style={styles.igActionRowLeft}>
-                        <View style={[styles.igActionIconCircle, { backgroundColor: 'rgba(244, 63, 94, 0.15)' }]}>
-                          <FlagIcon size={14} color="#F43F5E" />
-                        </View>
-                        <Text style={[styles.igActionText, { color: '#F43F5E' }]}>
-                          Report AI Response
-                        </Text>
-                      </View>
-                    </TouchableOpacity>
-
-                    <View style={styles.igActionDivider} />
-                  </>
-                )}
-
-                {/* 4. Delete Action (Available for both user and bot messages) */}
+                {/* 3. Delete Action (Available for both user and bot messages) */}
                 <TouchableOpacity
                   style={styles.igActionRow}
                   activeOpacity={0.7}
@@ -2359,16 +2400,35 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: '#343438',
   },
+  botActionsBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: 7,
+    marginTop: 8,
+  },
+  botActionBtn: {
+    width: 32,
+    height: 30,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: '#2E2E34',
+    backgroundColor: 'rgba(255, 255, 255, 0.02)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  botActionBtnDisabled: {
+    opacity: 0.45,
+  },
   variantNavRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginTop: 8,
     backgroundColor: '#242426',
-    borderRadius: 12,
+    borderRadius: 10,
     borderWidth: 1,
     borderColor: '#343438',
     paddingHorizontal: 6,
-    paddingVertical: 4,
+    paddingVertical: 3,
     gap: 6,
   },
   variantRectBtn: {
