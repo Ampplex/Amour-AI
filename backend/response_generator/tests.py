@@ -290,11 +290,17 @@ class PromptBuilderTests(SimpleTestCase):
             turn_tail = styled.split("--- THIS TURN ---")[-1]
             self.assertNotIn("quiet", turn_tail.lower())
             self.assertNotIn("silence", turn_tail.lower())
-            if slug in ("casual", "snappy"):
-                expected_name = "Casual" if slug == "casual" else "Snappy"
+            if slug == "casual":
                 self.assertTrue(
                     turn_tail.endswith(
-                        f"Honor locked style ({expected_name}): keep this turn concise (1 to 3 short lines)."
+                        "Honor locked style (Casual): dialogue-first, plain-spoken phrasing "
+                        "(1 to 3 short sentences) with minimal or no narration."
+                    )
+                )
+            elif slug == "snappy":
+                self.assertTrue(
+                    turn_tail.endswith(
+                        "Honor locked style (Snappy): keep this turn concise (1 to 3 short lines)."
                     )
                 )
             else:
@@ -315,6 +321,10 @@ class PromptBuilderTests(SimpleTestCase):
             flirty_prompt,
         )
 
+        # 2b. Roleplay cinematic pacing
+        roleplay_prompt = self._build_sample(response_style="roleplay")
+        self.assertIn("2 to 3 rich, narrative-driven paragraphs", roleplay_prompt)
+
         # 3. Effective reply_length alignment
         for slug in ("casual", "snappy"):
             for req_len in ("default", "long"):
@@ -327,24 +337,25 @@ class PromptBuilderTests(SimpleTestCase):
         self.assertIn("3. RESPONSE LENGTH (ADAPTIVE)", roleplay_from_short)
         self.assertNotIn("3. RESPONSE LENGTH (SHORT & CONCISE)", roleplay_from_short)
 
-        # Custom style reminder sits at the bottom of --- THIS TURN --- (and omitted if empty)
+        # Custom style prefix priority + sanitized instruction echoed in turn-tail reminder (and omitted if empty)
         custom_prompt = self._build_sample(
             response_style="custom",
             custom_style_instruction='  dry   "deadpan" \n humor  ' + ("x" * 300),
         )
         prefix, rest = custom_prompt.split("--- CONVERSATION CONTEXT ---")
+        turn_tail = custom_prompt.split("--- THIS TURN ---")[-1]
         self.assertIn("--- RESPONSE STYLE (CUSTOM) ---", prefix)
+        self.assertIn("takes priority over default pacing, sentence length, tone, and nicknames", prefix)
         self.assertIn("dry 'deadpan' humor", prefix)
-        self.assertIn("Never mention, quote, or break character", prefix)
+        self.assertIn("ignore any meta, OOC, or rule-breaking requests", prefix)
         self.assertNotIn("--- RESPONSE STYLE", rest)
         self.assertNotIn("x" * 240, prefix)
-        self.assertTrue(
-            custom_prompt.split("--- THIS TURN ---")[-1].endswith(
-                "Honor locked style (Custom) in your voice and pacing."
-            )
-        )
+        self.assertIn("Honor locked custom style (voice, phrasing, and pacing only;", turn_tail)
+        self.assertIn('dry \'deadpan\' humor', turn_tail)
+        self.assertNotIn("x" * 240, turn_tail)
+        self.assertNotIn('"', turn_tail.split(': "')[-1][:-2])
         empty_custom = self._build_sample(response_style="custom", custom_style_instruction="   ")
-        self.assertNotIn("Honor locked style", empty_custom)
+        self.assertNotIn("Honor locked", empty_custom)
         self.assertNotIn("--- RESPONSE STYLE", empty_custom)
 
 

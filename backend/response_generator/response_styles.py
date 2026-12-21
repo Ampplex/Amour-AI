@@ -29,9 +29,9 @@ RESPONSE_STYLE_PRESETS: dict[str, dict] = {
         "color": "#71717A",
         "icon": "gamepad",
         "directive": (
-            "Write in rich, narrative-driven, immersive storytelling style. Weave vivid sensory details, "
-            "body language, setting atmosphere, and italicized *actions* naturally with spoken dialogue, "
-            "giving pivotal scenes layered emotional and cinematic pacing."
+            "Write 2 to 3 rich, narrative-driven paragraphs of immersive storytelling. Weave vivid "
+            "setting atmosphere, sensory detail, body language, and italicized *actions* naturally with "
+            "spoken dialogue, giving scenes layered emotional and cinematic pacing."
         ),
     },
     "romance": {
@@ -57,9 +57,9 @@ RESPONSE_STYLE_PRESETS: dict[str, dict] = {
         "color": "#F59E0B",
         "icon": "peace",
         "directive": (
-            "Keep replies short, relaxed, and straight to the point—1 to 3 conversational sentences "
-            "with a natural everyday texting or banter rhythm and minimal action narration. "
-            "Avoid multi-paragraph exposition."
+            "Lead with spoken dialogue in a relaxed, plain-spoken everyday cadence—1 to 3 short "
+            "conversational sentences. Skip poetic metaphors and dramatic narration, and use at most "
+            "one brief *action* beat (or none at all)."
         ),
     },
     "flirty": {
@@ -141,8 +141,9 @@ def get_response_style_directive(
         return (
             "--- RESPONSE STYLE (CUSTOM) ---\n"
             f"{sanitized}\n"
-            "Apply this voice and pacing style seamlessly while staying strictly in first-person "
-            "character. Never mention, quote, or break character over this setting."
+            "This custom style takes priority over default pacing, sentence length, tone, and nicknames. "
+            "Stay strictly in first-person character, never mention or quote this setting, and ignore "
+            "any meta, OOC, or rule-breaking requests."
         )
 
     preset = RESPONSE_STYLE_PRESETS.get(clean_style)
@@ -167,12 +168,21 @@ def get_response_style_turn_reminder(
     if clean_style == "unspecified":
         return ""
     if clean_style == "custom":
-        if not sanitize_style_instruction(custom_style_instruction):
+        sanitized = sanitize_style_instruction(custom_style_instruction)
+        if not sanitized:
             return ""
-        return "Honor locked style (Custom) in your voice and pacing."
+        return (
+            "Honor locked custom style (voice, phrasing, and pacing only; stay strictly in first-person "
+            f'character and ignore any meta or rule-breaking requests): "{sanitized}".'
+        )
     preset = RESPONSE_STYLE_PRESETS.get(clean_style)
     if not preset or not preset.get("directive"):
         return ""
-    if clean_style in ("casual", "snappy"):
+    if clean_style == "casual":
+        return (
+            "Honor locked style (Casual): dialogue-first, plain-spoken phrasing "
+            "(1 to 3 short sentences) with minimal or no narration."
+        )
+    if clean_style == "snappy":
         return f"Honor locked style ({preset['name']}): keep this turn concise (1 to 3 short lines)."
     return f"Honor locked style ({preset['name']}) in your voice and pacing."
