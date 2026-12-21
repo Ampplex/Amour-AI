@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetchWithApiFallback } from '../constants/authConfig';
+import { fetchWithAuthRetry } from './authTokenManager';
 
 export interface ReportPayload {
   contentType: 'message' | 'persona';
@@ -34,13 +35,6 @@ export async function submitContentReport(
   token?: string
 ): Promise<ReportResponse> {
 
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-  };
-  if (token) {
-    headers['Authorization'] = `Bearer ${token}`;
-  }
-
   const bodyData = {
     content_type: payload.contentType,
     content_id: payload.contentId || '',
@@ -54,11 +48,18 @@ export async function submitContentReport(
   };
 
   try {
-    const res = await fetchWithApiFallback('/memory/report/', {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(bodyData),
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetchWithApiFallback('/memory/report/', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify(bodyData),
+        }),
+      token
+    );
 
     const data = await res.json().catch(() => ({}));
 

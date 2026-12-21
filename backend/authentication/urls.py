@@ -20,6 +20,7 @@ from .views import (
     AdminReportDetailView,
     DeleteAccountView,
     WebAccountDeletionView,
+    TokenRefreshAPIView,
 )
 
 urlpatterns = [
@@ -30,6 +31,7 @@ urlpatterns = [
     path("verify-email/", WebVerifyEmailView.as_view(), name="auth-web-verify-email"),
     path("resend-verification/", ResendVerificationView.as_view(), name="auth-resend-verification"),
     path("login/", LoginView.as_view(), name="auth-login"),
+    path("refresh/", TokenRefreshAPIView.as_view(), name="auth-refresh"),
     path("forgot-password/", ForgotPasswordView.as_view(), name="auth-forgot-password"),
     path("reset-password/", ResetPasswordView.as_view(), name="auth-reset-password"),
     path("reset-password-web/", WebResetPasswordView.as_view(), name="auth-web-reset-password"),

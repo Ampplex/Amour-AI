@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetchWithApiFallback } from '../constants/authConfig';
 import { getOrCreateUserKey } from './keyService';
+import { fetchWithAuthRetry } from './authTokenManager';
 import { PersonaItem } from './personaService';
 
 export interface ConversationLastMessage {
@@ -174,12 +175,10 @@ export async function fetchUserConversationsWithStatus(
   const requestPromise = (async (): Promise<ConversationsFetchResult> => {
     try {
       const userKey = await getOrCreateUserKey();
-      let res = await performConversationsRequest(userId, userKey, safePage, safePageSize, token);
-
-      // If a stale/expired JWT triggers 401 on an AllowAny endpoint, retry once using user_id + user_key
-      if (res.status === 401 && token) {
-        res = await performConversationsRequest(userId, userKey, safePage, safePageSize, undefined);
-      }
+      const res = await fetchWithAuthRetry(
+        (activeToken) => performConversationsRequest(userId, userKey, safePage, safePageSize, activeToken),
+        token
+      );
 
       if (!res.ok) {
         const errMsg = `HTTP ${res.status}`;

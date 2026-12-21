@@ -3,6 +3,7 @@ import * as Crypto from 'expo-crypto';
 import { API_CONFIG } from '../constants/authConfig';
 import { getOrCreateUserKey } from './keyService';
 import { getReplyLengthPreference, ReplyLengthOption } from './settingsService';
+import { fetchWithAuthRetry } from './authTokenManager';
 
 export interface ChatResponseMetadata {
   narrative_decision: string | null;
@@ -328,15 +329,19 @@ export async function fetchChatHistory(
   try {
     const userKey = await getOrCreateUserKey();
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(`${baseUrl}/memory/chat/?${query}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Memory-User-Key': userKey,
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      signal: controller.signal,
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(`${baseUrl}/memory/chat/?${query}`, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Memory-User-Key': userKey,
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          signal: controller.signal,
+        }),
+      token
+    );
     clearTimeout(timer);
     if (!res.ok) {
       console.warn(`[chatService] fetchChatHistory HTTP ${res.status}`);
@@ -373,21 +378,25 @@ export async function sendChatMessage(
     const userKey = await getOrCreateUserKey();
     const replyLength = payload.reply_length || (await getReplyLengthPreference());
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(`${baseUrl}/memory/chat/`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Memory-User-Key': userKey,
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        ...payload,
-        reply_length: replyLength,
-        client_message_id: clientMessageId,
-        user_key: userKey,
-      }),
-      signal: controller.signal,
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(`${baseUrl}/memory/chat/`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Memory-User-Key': userKey,
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify({
+            ...payload,
+            reply_length: replyLength,
+            client_message_id: clientMessageId,
+            user_key: userKey,
+          }),
+          signal: controller.signal,
+        }),
+      token
+    );
     clearTimeout(timer);
     if (!res.ok) {
       console.warn(`[chatService] sendChatMessage HTTP ${res.status}`);
@@ -418,15 +427,19 @@ export async function deleteChatMessage(
   try {
     const userKey = await getOrCreateUserKey();
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(`${baseUrl}/memory/chat/?${query}`, {
-      method: 'DELETE',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Memory-User-Key': userKey,
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      signal: controller.signal,
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(`${baseUrl}/memory/chat/?${query}`, {
+          method: 'DELETE',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Memory-User-Key': userKey,
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          signal: controller.signal,
+        }),
+      token
+    );
     clearTimeout(timer);
 
     if (!res.ok) {
@@ -466,20 +479,24 @@ export async function switchChatMessageVariant(
   try {
     const userKey = await getOrCreateUserKey();
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(`${baseUrl}/memory/chat/`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Memory-User-Key': userKey,
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        message_id: messageId,
-        variant_index: variantIndex,
-        user_id: userId,
-      }),
-      signal: controller.signal,
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(`${baseUrl}/memory/chat/`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Memory-User-Key': userKey,
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify({
+            message_id: messageId,
+            variant_index: variantIndex,
+            user_id: userId,
+          }),
+          signal: controller.signal,
+        }),
+      token
+    );
     clearTimeout(timer);
 
     if (!res.ok) {
@@ -519,20 +536,24 @@ export async function editBotChatMessage(
   try {
     const userKey = await getOrCreateUserKey();
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(`${baseUrl}/memory/chat/`, {
-      method: 'PATCH',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Memory-User-Key': userKey,
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        message_id: messageId,
-        text: newText,
-        user_id: userId,
-      }),
-      signal: controller.signal,
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(`${baseUrl}/memory/chat/`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Memory-User-Key': userKey,
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify({
+            message_id: messageId,
+            text: newText,
+            user_id: userId,
+          }),
+          signal: controller.signal,
+        }),
+      token
+    );
     clearTimeout(timer);
 
     if (!res.ok) {
@@ -589,16 +610,20 @@ export async function fetchResponseStyles(
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(
-      `${baseUrl}/memory/response-styles/?persona_id=${encodeURIComponent(personaId)}&user_id=${encodeURIComponent(userId)}`,
-      {
-        method: 'GET',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        signal: controller.signal,
-      }
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(
+          `${baseUrl}/memory/response-styles/?persona_id=${encodeURIComponent(personaId)}&user_id=${encodeURIComponent(userId)}`,
+          {
+            method: 'GET',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+            },
+            signal: controller.signal,
+          }
+        ),
+      token
     );
     clearTimeout(timer);
     if (!res.ok) return null;
@@ -627,23 +652,27 @@ export async function updatePersonaResponseStyle(
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(
-      `${baseUrl}/memory/personas/${encodeURIComponent(personaId)}/response-style/`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          user_id: userId,
-          response_style: responseStyle,
-          ...(responseStyle === 'custom' && customStyleId
-            ? { custom_style_id: customStyleId }
-            : {}),
-        }),
-        signal: controller.signal,
-      }
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(
+          `${baseUrl}/memory/personas/${encodeURIComponent(personaId)}/response-style/`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+            },
+            body: JSON.stringify({
+              user_id: userId,
+              response_style: responseStyle,
+              ...(responseStyle === 'custom' && customStyleId
+                ? { custom_style_id: customStyleId }
+                : {}),
+            }),
+            signal: controller.signal,
+          }
+        ),
+      token
     );
     clearTimeout(timer);
     const data = await res.json().catch(() => ({}));
@@ -667,15 +696,19 @@ export async function createCustomResponseStyle(
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(`${baseUrl}/memory/response-styles/custom/`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({ user_id: userId, ...payload }),
-      signal: controller.signal,
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(`${baseUrl}/memory/response-styles/custom/`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify({ user_id: userId, ...payload }),
+          signal: controller.signal,
+        }),
+      token
+    );
     clearTimeout(timer);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) return { error: data?.error || `HTTP ${res.status}` };
@@ -696,17 +729,21 @@ export async function updateCustomResponseStyle(
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(
-      `${baseUrl}/memory/response-styles/custom/${encodeURIComponent(styleId)}/`,
-      {
-        method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ user_id: userId, ...payload }),
-        signal: controller.signal,
-      }
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(
+          `${baseUrl}/memory/response-styles/custom/${encodeURIComponent(styleId)}/`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+            },
+            body: JSON.stringify({ user_id: userId, ...payload }),
+            signal: controller.signal,
+          }
+        ),
+      token
     );
     clearTimeout(timer);
     const data = await res.json().catch(() => ({}));
@@ -727,16 +764,20 @@ export async function deleteCustomResponseStyle(
   const timer = setTimeout(() => controller.abort(), 12000);
   try {
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(
-      `${baseUrl}/memory/response-styles/custom/${encodeURIComponent(styleId)}/?user_id=${encodeURIComponent(userId)}`,
-      {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        signal: controller.signal,
-      }
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(
+          `${baseUrl}/memory/response-styles/custom/${encodeURIComponent(styleId)}/?user_id=${encodeURIComponent(userId)}`,
+          {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+            },
+            signal: controller.signal,
+          }
+        ),
+      token
     );
     clearTimeout(timer);
     if (!res.ok) {
@@ -772,17 +813,21 @@ export async function clearPersonaChat(
   try {
     const userKey = await getOrCreateUserKey();
     const baseUrl = await resolveActiveBaseUrl();
-    const res = await fetch(
-      `${baseUrl}/memory/personas/${encodeURIComponent(personaId)}/chat/?user_id=${encodeURIComponent(userId)}`,
-      {
-        method: 'DELETE',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Memory-User-Key': userKey,
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        signal: controller.signal,
-      }
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetch(
+          `${baseUrl}/memory/personas/${encodeURIComponent(personaId)}/chat/?user_id=${encodeURIComponent(userId)}`,
+          {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Memory-User-Key': userKey,
+              ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+            },
+            signal: controller.signal,
+          }
+        ),
+      token
     );
     clearTimeout(timer);
     const data = await res.json().catch(() => ({}));

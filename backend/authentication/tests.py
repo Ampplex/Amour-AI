@@ -284,3 +284,61 @@ class UsernameSelectionAndUniquenessTests(TestCase):
         )
         self.assertEqual(second.status_code, 200)
         self.assertFalse(second.json()["is_new_user"])
+
+
+class TokenRefreshEndpointTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        User = get_user_model()
+        self.user = User.objects.create_user(
+            email="refresh@example.com",
+            name="Refresh User",
+            password="testpassword123",
+        )
+
+    def test_valid_refresh_returns_fresh_token_pair(self):
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        refresh = RefreshToken.for_user(self.user)
+        res = self.client.post(
+            "/api/auth/refresh/",
+            data=json.dumps({"refresh_token": str(refresh)}),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertTrue(body.get("access_token"))
+        self.assertTrue(body.get("refresh_token"))
+
+        # Returned access token works on strict IsAuthenticated endpoint
+        me_res = self.client.get(
+            "/api/auth/me/",
+            HTTP_AUTHORIZATION=f"Bearer {body['access_token']}",
+        )
+        self.assertEqual(me_res.status_code, 200)
+
+    def test_missing_invalid_or_deleted_user_refresh_rejected(self):
+        from rest_framework_simplejwt.tokens import RefreshToken
+
+        missing = self.client.post(
+            "/api/auth/refresh/",
+            data=json.dumps({}),
+            content_type="application/json",
+        )
+        self.assertEqual(missing.status_code, 400)
+
+        invalid = self.client.post(
+            "/api/auth/refresh/",
+            data=json.dumps({"refresh_token": "not-a-valid-jwt"}),
+            content_type="application/json",
+        )
+        self.assertEqual(invalid.status_code, 401)
+
+        refresh = RefreshToken.for_user(self.user)
+        self.user.delete()
+        deleted = self.client.post(
+            "/api/auth/refresh/",
+            data=json.dumps({"refresh_token": str(refresh)}),
+            content_type="application/json",
+        )
+        self.assertEqual(deleted.status_code, 401)

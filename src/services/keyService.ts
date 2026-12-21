@@ -36,6 +36,7 @@
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
 import { fetchWithApiFallback } from '../constants/authConfig';
+import { fetchWithAuthRetry } from './authTokenManager';
 
 const SECURE_STORE_KEY = 'amour_reeve_user_memory_key';
 
@@ -247,19 +248,23 @@ export async function uploadKeyBackup(
   token?: string
 ): Promise<boolean> {
   try {
-    const res = await fetchWithApiFallback('/memory/key-backup/', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-      body: JSON.stringify({
-        user_id: userId,
-        encrypted_blob: backup.encryptedBlob,
-        salt: backup.salt,
-        nonce: backup.nonce,
-      }),
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetchWithApiFallback('/memory/key-backup/', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+          body: JSON.stringify({
+            user_id: userId,
+            encrypted_blob: backup.encryptedBlob,
+            salt: backup.salt,
+            nonce: backup.nonce,
+          }),
+        }),
+      token
+    );
     return res.ok;
   } catch (err) {
     console.warn('[keyService] uploadKeyBackup error:', err);
@@ -275,13 +280,17 @@ export async function fetchKeyBackup(
   token?: string
 ): Promise<{ has_backup: boolean; encrypted_blob?: string; salt?: string; nonce?: string } | null> {
   try {
-    const res = await fetchWithApiFallback(`/memory/key-backup/?user_id=${encodeURIComponent(userId)}`, {
-      method: 'GET',
-      headers: {
-        'Content-Type': 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-      },
-    });
+    const res = await fetchWithAuthRetry(
+      (activeToken) =>
+        fetchWithApiFallback(`/memory/key-backup/?user_id=${encodeURIComponent(userId)}`, {
+          method: 'GET',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(activeToken ? { Authorization: `Bearer ${activeToken}` } : {}),
+          },
+        }),
+      token
+    );
     if (!res.ok) return null;
     return await res.json();
   } catch (err) {

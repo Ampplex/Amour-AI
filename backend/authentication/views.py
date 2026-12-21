@@ -21,6 +21,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 from google.oauth2 import id_token as google_id_token
 from google.auth.transport import requests as google_requests
@@ -1929,4 +1930,49 @@ class WebAccountDeletionView(APIView):
             return HttpResponse(success_html)
         except Exception as exc:
             return HttpResponse(f"<script>alert('Error deleting account: {exc}'); window.history.back();</script>", status=500)
+
+
+class TokenRefreshAPIView(APIView):
+    """
+    Exchanges a valid refresh token for a fresh sliding access + refresh token pair.
+    Leaves old/legacy sessions unaffected (returns 401 only for invalid/expired/deleted users).
+    """
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        raw_refresh = str(
+            request.data.get("refresh_token") or request.data.get("refresh") or ""
+        ).strip()
+        if not raw_refresh:
+            return Response(
+                {"error": "refresh_token is required."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        try:
+            parsed = RefreshToken(raw_refresh)
+            user_id = parsed.get("user_id")
+        except (TokenError, ValueError, TypeError):
+            return Response(
+                {"error": "Refresh token is invalid or expired."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        user = User.objects.filter(id=user_id).first() if user_id else None
+        if not user or not user.is_active:
+            return Response(
+                {"error": "Refresh token is invalid or expired."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+        new_refresh = RefreshToken.for_user(user)
+        return Response(
+            {
+                "access_token": str(new_refresh.access_token),
+                "refresh_token": str(new_refresh),
+            },
+            status=status.HTTP_200_OK,
+        )
 

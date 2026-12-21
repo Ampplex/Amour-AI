@@ -10,6 +10,13 @@ import { clearFeedMemoryCache } from '../services/feedService';
 import { clearConversationCache } from '../services/conversationService';
 import { clearChatHistoryCache } from '../services/chatService';
 import { setReplyLengthPreference } from '../services/settingsService';
+import {
+  clearAuthTokens,
+  registerTokenUpdateListener,
+  setAuthTokens,
+  refreshAccessToken,
+  isJwtExpiredOrExpiringSoon,
+} from '../services/authTokenManager';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -26,6 +33,7 @@ export interface GoogleUser {
   verified_email?: boolean;
   namespace?: string;
   token?: string;
+  refreshToken?: string;
   reply_length?: 'default' | 'short' | 'long';
   isNewUser?: boolean;
   needsUsername?: boolean;
@@ -98,6 +106,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [pendingGoogleSession, setPendingGoogleSession] = useState<boolean>(false);
 
   useEffect(() => {
+    registerTokenUpdateListener(({ accessToken, refreshToken }) => {
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              token: accessToken || prev.token,
+              refreshToken: refreshToken || prev.refreshToken,
+            }
+          : prev
+      );
+    });
+    return () => {
+      registerTokenUpdateListener(null);
+    };
+  }, []);
+
+  useEffect(() => {
     // Safety fallback: Ensure isAuthReady never stays false for more than 2 seconds
     const safetyTimeout = setTimeout(() => {
       setIsAuthReady(true);
@@ -120,9 +145,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (stored) {
           const parsed = JSON.parse(stored);
           if (parsed && parsed.id) {
+            setAuthTokens({
+              accessToken: parsed.token,
+              refreshToken: parsed.refreshToken,
+            });
             setUser(parsed);
             setIsAuthReady(true);
             clearTimeout(safetyTimeout);
+            // Silently refresh expiring/expired token in background for v31+ sessions
+            if (parsed.refreshToken && isJwtExpiredOrExpiringSoon(parsed.token)) {
+              refreshAccessToken().catch(() => {});
+            }
             return;
           }
         }
@@ -330,9 +363,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                   namespace: bUser.namespace,
                   username: bUser.username,
                   token: data.access_token,
+                  refreshToken: data.refresh_token,
                   isNewUser,
                   needsUsername: isNewUser,
                 };
+                setAuthTokens({
+                  accessToken: data.access_token,
+                  refreshToken: data.refresh_token,
+                });
                 console.log('[Auth] Django PostgreSQL registration saved, username:', bUser.username);
                 break;
               }
@@ -634,7 +672,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             namespace: bUser.namespace || bUser.id,
             username: bUser.username,
             token: data.access_token,
+            refreshToken: data.refresh_token,
           };
+          setAuthTokens({
+            accessToken: data.access_token,
+            refreshToken: data.refresh_token,
+          });
           setUser(authedUser);
           await AsyncStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(authedUser));
           setLoading(false);
@@ -783,8 +826,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             namespace: bUser.namespace || bUser.id,
             username: bUser.username,
             token: data.access_token,
+            refreshToken: data.refresh_token,
             ...(usernameConflict ? { needsUsername: true } : {}),
           };
+          setAuthTokens({
+            accessToken: data.access_token,
+            refreshToken: data.refresh_token,
+          });
           setUser(authedUser);
           await AsyncStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(authedUser));
           setLoading(false);
@@ -906,6 +954,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearFeedMemoryCache();
     clearConversationCache().catch(() => {});
     clearChatHistoryCache().catch(() => {});
+    clearAuthTokens();
     setUser(null);
     setError(null);
     setPendingGoogleSession(false);
