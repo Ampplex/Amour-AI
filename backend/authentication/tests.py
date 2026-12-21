@@ -342,3 +342,72 @@ class TokenRefreshEndpointTests(TestCase):
             content_type="application/json",
         )
         self.assertEqual(deleted.status_code, 401)
+
+
+@override_settings(
+    CONSOLE_PASSWORD="console-test-password",
+    SESSION_ENGINE="django.contrib.sessions.backends.signed_cookies",
+    SESSION_COOKIE_SECURE=False,
+    CSRF_COOKIE_SECURE=False,
+    DEBUG=False,
+)
+class AdminConsoleDashboardRenderTests(TestCase):
+    def setUp(self):
+        self.client = Client(enforce_csrf_checks=True)
+        User = get_user_model()
+        User.objects.create_user(
+            email="super1@example.com",
+            name="Super One",
+            password="testpassword123",
+            is_staff=True,
+            is_superuser=True,
+        )
+        User.objects.create_user(
+            email="super2@example.com",
+            name="Super Two",
+            password="testpassword123",
+            is_staff=True,
+            is_superuser=True,
+        )
+
+    def test_authenticated_console_renders_charts_no_hearts_and_live_stats(self):
+        from response_generator.models import LLMRequestMetric
+
+        LLMRequestMetric.objects.create(
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            purpose="chat",
+            status="success",
+            duration_ms=250,
+            input_tokens=80,
+            output_tokens=40,
+            response_status=200,
+        )
+        login_page = self.client.get("/console/")
+        csrf_match = re.search(
+            rb'name="csrfmiddlewaretoken" value="([^"]+)"',
+            login_page.content,
+        )
+        self.assertIsNotNone(csrf_match)
+        csrf_token = csrf_match.group(1).decode()
+        self.client.post(
+            "/console/",
+            {"password": "console-test-password"},
+            HTTP_X_CSRFTOKEN=csrf_token,
+        )
+
+        page = self.client.get("/console/")
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode("utf-8")
+        self.assertIn('viewBox="-70 -70 442 382"', html)
+        self.assertIn("2 superusers", html)
+        self.assertIn('id="tab-count-llm">1<', html)
+        for chart_id in ("llm-hourly-chart", "llm-outcome-chart", "llm-daily-chart", "llm-model-chart", "llm-sync-status"):
+            self.assertIn(f'id="{chart_id}"', html)
+        non_ascii = {ch for ch in html if ord(ch) > 127}
+        self.assertTrue(non_ascii.issubset({"·", "—"}), f"Unexpected non-ASCII chars: {non_ascii}")
+
+        users_res = self.client.get("/api/auth/admin/users/")
+        self.assertEqual(users_res.status_code, 200)
+        self.assertIn("no-store", users_res["Cache-Control"])
+        self.assertEqual(users_res.json()["stats"]["superuser_users"], 2)

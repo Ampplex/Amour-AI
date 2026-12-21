@@ -12,6 +12,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.html import escape
 from django.contrib.auth.hashers import make_password
+from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters, sensitive_variables
 from django.middleware.csrf import CsrfViewMiddleware
 from django.utils.decorators import method_decorator
@@ -1329,6 +1330,7 @@ class ProfilePictureUploadView(APIView):
             return Response({"error": str(exc)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+@method_decorator(never_cache, name="dispatch")
 class ConsoleAdminAPIView(APIView):
     def dispatch(self, request, *args, **kwargs):
         if (
@@ -1366,6 +1368,7 @@ class AdminUsersView(ConsoleAdminAPIView):
             "active_users": User.objects.filter(is_active=True).count(),
             "verified_users": User.objects.filter(verified_email=True).count(),
             "staff_users": User.objects.filter(is_staff=True).count(),
+            "superuser_users": User.objects.filter(is_superuser=True).count(),
             "google_users": User.objects.filter(auth_provider="google").count(),
             "local_users": User.objects.filter(auth_provider="local").count(),
         }

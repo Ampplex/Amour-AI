@@ -1,6 +1,6 @@
 from unittest.mock import MagicMock, patch
 from django.contrib.auth.models import AnonymousUser
-from django.test import RequestFactory, SimpleTestCase, override_settings
+from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 
 from memory.reeve_service import _configure_reeve_llm
 from response_generator.generator import (
@@ -1370,3 +1370,77 @@ class GeneratorAndClientTests(SimpleTestCase):
         self.assertTrue(res_rp["success"])
         self.assertEqual(res_rp["response_style"], "roleplay")
         self.assertEqual(mock_call_llm.call_args.kwargs["max_tokens"], 768)
+
+
+class LLMUsageViewTests(TestCase):
+    @override_settings(CONSOLE_PASSWORD="console-test-password")
+    def test_llm_usage_endpoint_returns_uncached_timeseries_and_per_model_quotas(self):
+        import json
+        from datetime import timedelta
+        from django.utils import timezone
+        from authentication.console_auth import CONSOLE_SESSION_KEY
+        from response_generator.models import LLMRequestMetric
+
+        now = timezone.now()
+        m1 = LLMRequestMetric.objects.create(
+            provider="groq",
+            model="llama-3.3-70b-versatile",
+            purpose="chat",
+            status="success",
+            duration_ms=420,
+            input_tokens=150,
+            output_tokens=60,
+            response_status=200,
+            rate_limit_limit_requests=1000,
+            rate_limit_remaining_requests=950,
+            rate_limit_limit_tokens=100000,
+            rate_limit_remaining_tokens=98000,
+        )
+        m2 = LLMRequestMetric.objects.create(
+            provider="groq",
+            model="qwen/qwen3-32b",
+            purpose="chat",
+            status="rate_limited",
+            duration_ms=110,
+            response_status=429,
+            error_type="RateLimit",
+            rate_limit_limit_requests=100,
+            rate_limit_remaining_requests=0,
+            rate_limit_limit_tokens=60000,
+            rate_limit_remaining_tokens=500,
+        )
+        m3 = LLMRequestMetric.objects.create(
+            provider="bedrock",
+            model="qwen.qwen3-32b-v1:0",
+            purpose="chat",
+            status="error",
+            duration_ms=900,
+            error_type="ClientError",
+        )
+        LLMRequestMetric.objects.filter(id=m1.id).update(created_at=now - timedelta(hours=2))
+        LLMRequestMetric.objects.filter(id=m2.id).update(created_at=now - timedelta(minutes=30))
+        LLMRequestMetric.objects.filter(id=m3.id).update(created_at=now - timedelta(days=2))
+
+        request = RequestFactory().get("/api/llm/usage/")
+        request.session = {CONSOLE_SESSION_KEY: True}
+        response = LLMUsageView.as_view()(request)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("no-store", response["Cache-Control"])
+        payload = json.loads(response.content.decode("utf-8"))
+        self.assertTrue(payload["generated_at"])
+        self.assertEqual(payload["summary"]["requests"], 2)
+        self.assertEqual(payload["summary"]["successes"], 1)
+        self.assertEqual(payload["summary"]["rate_limited"], 1)
+        self.assertEqual(payload["summary"]["failures"], 0)
+        self.assertEqual(payload["summary"]["input_tokens"], 150)
+        self.assertEqual(payload["summary"]["output_tokens"], 60)
+        self.assertEqual(len(payload["hourly"]), 24)
+        self.assertEqual(sum(h["requests"] for h in payload["hourly"]), 2)
+        self.assertEqual(len(payload["daily"]), 7)
+        self.assertEqual(sum(d["requests"] for d in payload["daily"]), 3)
+        self.assertEqual(len(payload["quota_snapshots"]), 2)
+        models_by_name = {m["model"]: m for m in payload["models"]}
+        self.assertEqual(models_by_name["qwen.qwen3-32b-v1:0"]["failures"], 1)
+        self.assertEqual(models_by_name["qwen.qwen3-32b-v1:0"]["input_tokens"], 0)
+        self.assertEqual(payload["recent"][0]["model"], "qwen/qwen3-32b")

@@ -1,19 +1,28 @@
+from datetime import timedelta
 import hmac
-import json
 from django.views import View
 from django.http import HttpResponse
 from django.shortcuts import redirect
 from django.conf import settings
 from django.middleware.csrf import get_token
+from django.utils import timezone
 from django.utils.decorators import method_decorator
 from django.utils.html import escape
 from django.views.decorators.cache import never_cache
 from django.views.decorators.debug import sensitive_post_parameters
 from django.contrib.auth import get_user_model
 from memory.models import Persona, PersonaChatMessage
+from response_generator.models import LLMRequestMetric
 from .console_auth import CONSOLE_SESSION_KEY, is_console_authenticated
 
 User = get_user_model()
+
+# Exact Closi AI vector emblem (brackets + center node; zero emojis or hearts)
+CLOSI_EMBLEM_SVG = """<svg viewBox="-70 -70 442 382" fill="currentColor" aria-hidden="true" class="{cls}">
+  <path d="M 202 6 L 197 1 L 194 0 L 109 0 L 105 1 L 102 3 L 56 50 L 3 106 L 0 116 L 0 170 L 2 175 L 6 179 L 8 180 L 53 180 L 57 178 L 60 175 L 62 170 L 62 127 L 64 124 L 64 122 L 117 68 L 125 65 L 150 65 L 155 63 L 190 28 L 201 16 L 203 12 Z"/>
+  <path d="M 124 93 L 122 95 L 120 99 L 120 146 L 121 148 L 126 153 L 129 154 L 173 154 L 178 152 L 181 149 L 183 144 L 183 100 L 182 97 L 177 92 L 174 91 L 128 91 Z"/>
+  <path d="M 301 71 L 297 67 L 293 65 L 251 65 L 248 66 L 241 72 L 240 76 L 240 120 L 237 126 L 187 177 L 180 180 L 154 180 L 146 183 L 103 226 L 101 231 L 101 234 L 103 238 L 108 242 L 196 242 L 202 239 L 299 141 L 302 134 L 302 74 Z"/>
+</svg>"""
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -22,40 +31,141 @@ class AdminConsoleWebView(View):
     """
     Production Web Admin Console for Closi AI.
     Accessible at /console/.
-    Provides real-time analytics, user account administration, and chat activity monitoring.
+    Provides real-time operations metrics, user administration, moderation triage,
+    and LLM provider usage telemetry.
     """
 
     def _login_page(self, request, error: str = "", status_code: int = 200):
-        error_html = f'<p class="error">{escape(error)}</p>' if error else ""
+        error_html = (
+            f'<div class="error" role="alert">{escape(error)}</div>' if error else ""
+        )
         csrf_token = get_token(request)
+        logo_svg = CLOSI_EMBLEM_SVG.format(cls="logo-mark")
         html = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Closi AI — Admin Console Login</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <style>
-    body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: #09090b; color: #fafafa; font-family: system-ui, sans-serif; }}
-    main {{ width: min(360px, calc(100% - 40px)); padding: 28px; background: #18181b; border: 1px solid #27272a; border-radius: 16px; }}
-    h1 {{ margin: 0 0 8px; font-size: 22px; }}
-    p {{ color: #a1a1aa; font-size: 14px; }}
-    label {{ display: block; margin: 20px 0 8px; font-size: 13px; }}
-    input {{ box-sizing: border-box; width: 100%; padding: 12px; color: #fff; background: #09090b; border: 1px solid #3f3f46; border-radius: 8px; }}
-    button {{ width: 100%; margin-top: 16px; padding: 12px; color: #fff; background: #e11d48; border: 0; border-radius: 8px; font-weight: 700; cursor: pointer; }}
-    .error {{ color: #fda4af; }}
+    *, *::before, *::after {{ box-sizing: border-box; }}
+    body {{
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.055), transparent 45%),
+        #09090b;
+      color: #f4f4f5;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }}
+    main {{
+      width: min(380px, calc(100% - 32px));
+      padding: 32px 28px 28px;
+      background: #111114;
+      border: 1px solid #24242a;
+      border-radius: 14px;
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+    }}
+    .brand {{
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 24px;
+    }}
+    .logo-tile {{
+      width: 38px;
+      height: 38px;
+      border-radius: 9px;
+      background: #000000;
+      border: 1px solid #2c2c34;
+      display: grid;
+      place-items: center;
+      color: #ffffff;
+      flex-shrink: 0;
+    }}
+    .logo-mark {{ width: 22px; height: 22px; display: block; }}
+    .brand-title {{ font-size: 15px; font-weight: 600; letter-spacing: -0.01em; color: #fafafa; line-height: 1.2; }}
+    .brand-sub {{ font-size: 12px; color: #71717a; margin-top: 2px; }}
+    h1 {{ margin: 0 0 6px; font-size: 20px; font-weight: 600; letter-spacing: -0.02em; color: #fafafa; }}
+    p {{ margin: 0; color: #a1a1aa; font-size: 13px; line-height: 1.5; }}
+    label {{ display: block; margin: 22px 0 7px; font-size: 12px; font-weight: 500; color: #d4d4d8; }}
+    input {{
+      width: 100%;
+      padding: 10px 12px;
+      font-size: 14px;
+      color: #fafafa;
+      background: #09090b;
+      border: 1px solid #2e2e36;
+      border-radius: 8px;
+      outline: none;
+      transition: border-color 120ms ease, box-shadow 120ms ease;
+    }}
+    input:focus {{
+      border-color: #52525b;
+      box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.06);
+    }}
+    button {{
+      width: 100%;
+      margin-top: 16px;
+      padding: 10px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #09090b;
+      background: #fafafa;
+      border: 0;
+      border-radius: 8px;
+      cursor: pointer;
+      transition: background 120ms ease;
+    }}
+    button:hover {{ background: #e4e4e7; }}
+    .error {{
+      margin-top: 16px;
+      padding: 9px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      color: #fda4af;
+      background: rgba(244, 63, 94, 0.08);
+      border: 1px solid rgba(244, 63, 94, 0.25);
+    }}
+    .foot {{
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid #1e1e24;
+      font-size: 11px;
+      color: #71717a;
+      display: flex;
+      justify-content: space-between;
+    }}
   </style>
 </head>
 <body>
   <main>
-    <h1>Closi AI Admin</h1>
-    <p>Enter the console password to continue.</p>
+    <div class="brand">
+      <div class="logo-tile">{logo_svg}</div>
+      <div>
+        <div class="brand-title">Closi AI</div>
+        <div class="brand-sub">Operations Console</div>
+      </div>
+    </div>
+    <h1>Sign in</h1>
+    <p>Enter the administrator console password to access production controls.</p>
     {error_html}
     <form method="post" action="/console/">
       <input type="hidden" name="csrfmiddlewaretoken" value="{csrf_token}">
-      <label for="password">Password</label>
+      <label for="password">Console password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required autofocus>
-      <button type="submit">Sign in</button>
+      <button type="submit">Continue</button>
     </form>
+    <div class="foot">
+      <span>Protected session</span>
+      <span>closi.online</span>
+    </div>
   </main>
 </body>
 </html>"""
@@ -72,19 +182,26 @@ class AdminConsoleWebView(View):
             return self._login_page(request)
 
         csrf_token = get_token(request)
+        logo_svg = CLOSI_EMBLEM_SVG.format(cls="w-5 h-5")
 
-        # Calculate high-level stats for fast server-side hydration
+        # Server-side summary hydration
         total_users = User.objects.count()
         active_users = User.objects.filter(is_active=True).count()
         verified_users = User.objects.filter(verified_email=True).count()
         staff_users = User.objects.filter(is_staff=True).count()
+        superuser_count = User.objects.filter(is_superuser=True).count()
         google_users = User.objects.filter(auth_provider="google").count()
         local_users = User.objects.filter(auth_provider="local").count()
+        google_pct = round((google_users / max(total_users, 1)) * 100)
         total_personas = Persona.objects.count()
+        public_personas = Persona.objects.filter(visibility="public").count()
         total_chats = PersonaChatMessage.objects.count()
         from memory.models import ContentReport
         total_reports = ContentReport.objects.count()
         pending_reports = ContentReport.objects.filter(status="pending").count()
+        llm_requests_24h = LLMRequestMetric.objects.filter(
+            created_at__gte=timezone.now() - timedelta(hours=24)
+        ).count()
 
         html = f"""<!DOCTYPE html>
 <html lang="en" class="dark">
@@ -92,34 +209,27 @@ class AdminConsoleWebView(View):
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Closi AI — Admin Console</title>
-  <link rel="icon" href="/static/favicon.ico">
-  <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
   <script>
     tailwind.config = {{
       darkMode: 'class',
       theme: {{
         extend: {{
           colors: {{
-            brand: {{
-              50: '#fff1f2',
-              500: '#f43f5e',
-              600: '#e11d48',
-              700: '#be123c',
-            }},
-            dark: {{
+            surface: {{
               base: '#09090b',
-              card: '#121217',
-              border: '#27272a',
-              input: '#18181b',
-              hover: '#1f1f23',
+              panel: '#111114',
+              subtle: '#16161a',
+              hover: '#1c1c21',
+              border: '#24242a',
+              borderStrong: '#32323b',
             }}
           }},
           fontFamily: {{
-            sans: ['"Plus Jakarta Sans"', 'sans-serif'],
+            sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'sans-serif'],
           }}
         }}
       }}
@@ -128,401 +238,966 @@ class AdminConsoleWebView(View):
   <style>
     body {{
       background-color: #09090b;
-      color: #fafafa;
-      font-family: 'Plus Jakarta Sans', sans-serif;
+      color: #f4f4f5;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      -webkit-font-smoothing: antialiased;
     }}
-    ::-webkit-scrollbar {{
-      width: 6px;
-      height: 6px;
-    }}
-    ::-webkit-scrollbar-track {{
-      background: #09090b;
-    }}
-    ::-webkit-scrollbar-thumb {{
-      background: #27272a;
-      border-radius: 4px;
-    }}
-    ::-webkit-scrollbar-thumb:hover {{
-      background: #3f3f46;
-    }}
+    .tabular-nums {{ font-variant-numeric: tabular-nums; }}
+    ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
+    ::-webkit-scrollbar-track {{ background: #09090b; }}
+    ::-webkit-scrollbar-thumb {{ background: #27272a; border-radius: 4px; }}
+    ::-webkit-scrollbar-thumb:hover {{ background: #3f3f46; }}
   </style>
 </head>
-<body class="min-h-screen bg-dark-base text-zinc-100 flex flex-col">
+<body class="min-h-screen bg-surface-base text-zinc-100 flex flex-col">
 
-  <!-- TOP NAVIGATION BAR -->
-  <header class="border-b border-dark-border bg-dark-card/80 backdrop-blur sticky top-0 z-40 px-4 lg:px-8 py-3.5">
-    <div class="max-w-7xl mx-auto flex items-center justify-between">
-      <div class="flex items-center space-x-3.5">
-        <div class="w-9 h-9 rounded-xl bg-gradient-to-tr from-brand-600 to-rose-400 flex items-center justify-center shadow-lg shadow-brand-500/20 font-bold text-white text-lg">
-          ♥
+  <!-- TOP HEADER -->
+  <header class="sticky top-0 z-40 border-b border-surface-border bg-surface-base/90 backdrop-blur-md">
+    <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-14 flex items-center justify-between gap-4">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-8 h-8 rounded-lg bg-black border border-surface-borderStrong flex items-center justify-center text-white shrink-0">
+          {logo_svg}
         </div>
-        <div>
-          <div class="flex items-center space-x-2">
-            <span class="font-extrabold text-base tracking-tight text-white">Closi AI</span>
-            <span class="text-xs uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full bg-brand-500/10 text-brand-500 border border-brand-500/20">Admin</span>
-          </div>
-          <span class="text-[11px] text-zinc-400">Live Production Operations</span>
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="font-semibold text-sm tracking-tight text-white">Closi AI</span>
+          <span class="text-zinc-600">/</span>
+          <span class="text-xs font-medium text-zinc-400 truncate">Live Production Operations</span>
         </div>
+        <span class="hidden md:inline-flex items-center gap-1.5 ml-2 px-2 py-0.5 rounded-full text-[10px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+          <span class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+          Production
+        </span>
       </div>
 
-      <div class="flex items-center space-x-3 text-sm">
-        <a href="/admin/" target="_blank" class="px-3.5 py-1.5 rounded-lg border border-dark-border bg-dark-input hover:bg-dark-hover transition text-xs font-semibold text-zinc-300 flex items-center space-x-1.5">
-          <span>Django Portal</span>
-          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 00-2 2v10a2 2 0 002 2h10a2 2 0 002-2v-4M14 4h6m0 0v6m0-6L10 14"/></svg>
+      <div class="flex items-center gap-2 shrink-0">
+        <a href="/admin/" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-md border border-surface-border bg-surface-panel hover:bg-surface-hover transition text-xs font-medium text-zinc-300 inline-flex items-center gap-1.5">
+          <span>Django Admin</span>
+          <svg class="w-3.5 h-3.5 text-zinc-500" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M14 4h6m0 0v6m0-6L10 14M6 6H5a1 1 0 00-1 1v12a1 1 0 001 1h12a1 1 0 001-1v-1"/></svg>
         </a>
         <form method="post" action="/console/">
           <input type="hidden" name="csrfmiddlewaretoken" value="{csrf_token}">
           <input type="hidden" name="action" value="logout">
-          <button type="submit" class="px-3.5 py-1.5 rounded-lg border border-dark-border bg-dark-input hover:bg-dark-hover transition text-xs font-semibold text-zinc-300">Sign out</button>
+          <button type="submit" class="px-3 py-1.5 rounded-md border border-surface-border bg-surface-panel hover:bg-surface-hover transition text-xs font-medium text-zinc-300">
+            Sign out
+          </button>
         </form>
-        <div class="hidden sm:flex items-center space-x-2 px-3 py-1.5 rounded-lg bg-zinc-900 border border-dark-border">
-          <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-          <span class="text-xs text-zinc-300 font-medium">Console access</span>
-        </div>
       </div>
     </div>
+
+    <!-- UNDERLINE TAB BAR -->
+    <nav class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center gap-1 overflow-x-auto" aria-label="Console sections">
+      <button type="button" onclick="switchTab('users')" id="tab-btn-users" class="tab-btn relative px-3 py-2.5 text-xs font-medium text-white inline-flex items-center gap-2 whitespace-nowrap transition">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2m8-10a4 4 0 100-8 4 4 0 000 8zm14 10v-2a4 4 0 00-3-3.87m-4-12a4 4 0 010 7.75"/></svg>
+        <span>Users</span>
+        <span class="tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300" id="tab-count-users">{total_users}</span>
+        <span class="tab-indicator absolute inset-x-0 bottom-0 h-0.5 bg-white"></span>
+      </button>
+      <button type="button" onclick="switchTab('reports')" id="tab-btn-reports" class="tab-btn relative px-3 py-2.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-2 whitespace-nowrap transition">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
+        <span>Moderation Reports</span>
+        <span class="tabular-nums text-[10px] px-1.5 py-0.5 rounded {'bg-amber-500/15 text-amber-400 border border-amber-500/25' if pending_reports else 'bg-zinc-800 text-zinc-400'}" id="tab-count-reports">{pending_reports}</span>
+        <span class="tab-indicator hidden absolute inset-x-0 bottom-0 h-0.5 bg-white"></span>
+      </button>
+      <button type="button" onclick="switchTab('llm')" id="tab-btn-llm" class="tab-btn relative px-3 py-2.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-2 whitespace-nowrap transition">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3 13h4v8H3zm7-8h4v16h-4zm7 4h4v12h-4z"/></svg>
+        <span>LLM Telemetry</span>
+        <span class="tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300" id="tab-count-llm">{llm_requests_24h}</span>
+        <span class="tab-indicator hidden absolute inset-x-0 bottom-0 h-0.5 bg-white"></span>
+      </button>
+    </nav>
   </header>
 
-  <!-- MAIN CONTAINER -->
-  <main class="flex-1 max-w-7xl w-full mx-auto px-4 lg:px-8 py-6 space-y-6">
+  <!-- MAIN CONTENT -->
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
 
-    <!-- METRICS OVERVIEW CARDS -->
-    <section class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3.5">
-      <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-        <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Total Users</p>
-        <p class="text-2xl font-bold mt-1 text-white" id="stat-total">{total_users}</p>
-        <div class="mt-2 text-[11px] text-emerald-400 flex items-center space-x-1">
-          <span>● {active_users} active</span>
-        </div>
+    <!-- METRICS STRIP -->
+    <section class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+      <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+        <p class="text-[11px] font-medium text-zinc-400">Total Users</p>
+        <p class="text-2xl font-semibold mt-1.5 text-white tabular-nums" id="stat-total">{total_users}</p>
+        <p class="mt-1.5 text-[11px] text-emerald-400 tabular-nums" id="stat-active">{active_users} active</p>
       </div>
-      <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-        <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Google Auth</p>
-        <p class="text-2xl font-bold mt-1 text-sky-400">{google_users}</p>
-        <div class="mt-2 text-[11px] text-zinc-400">
-          <span>{round((google_users / max(total_users, 1)) * 100)}% of total</span>
-        </div>
+      <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+        <p class="text-[11px] font-medium text-zinc-400">Google OAuth</p>
+        <p class="text-2xl font-semibold mt-1.5 text-white tabular-nums" id="stat-google">{google_users}</p>
+        <p class="mt-1.5 text-[11px] text-zinc-500 tabular-nums" id="stat-google-pct">{google_pct}% of users</p>
       </div>
-      <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-        <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Email Auth</p>
-        <p class="text-2xl font-bold mt-1 text-indigo-400">{local_users}</p>
-        <div class="mt-2 text-[11px] text-zinc-400">
-          <span>{verified_users} verified</span>
-        </div>
+      <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+        <p class="text-[11px] font-medium text-zinc-400">Email Auth</p>
+        <p class="text-2xl font-semibold mt-1.5 text-white tabular-nums" id="stat-local">{local_users}</p>
+        <p class="mt-1.5 text-[11px] text-zinc-500 tabular-nums" id="stat-verified">{verified_users} verified</p>
       </div>
-      <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-        <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Staff Users</p>
-        <p class="text-2xl font-bold mt-1 text-amber-400">{staff_users}</p>
-        <div class="mt-2 text-[11px] text-zinc-400">
-          <span>Superusers: 1</span>
-        </div>
+      <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+        <p class="text-[11px] font-medium text-zinc-400">Privileged</p>
+        <p class="text-2xl font-semibold mt-1.5 text-white tabular-nums" id="stat-staff">{staff_users}</p>
+        <p class="mt-1.5 text-[11px] text-zinc-500 tabular-nums" id="stat-superusers">{superuser_count} superuser{'s' if superuser_count != 1 else ''}</p>
       </div>
-      <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-        <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Personas</p>
-        <p class="text-2xl font-bold mt-1 text-brand-500">{total_personas}</p>
-        <div class="mt-2 text-[11px] text-zinc-400">
-          <span>Active catalog</span>
-        </div>
+      <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+        <p class="text-[11px] font-medium text-zinc-400">Personas</p>
+        <p class="text-2xl font-semibold mt-1.5 text-white tabular-nums">{total_personas}</p>
+        <p class="mt-1.5 text-[11px] text-zinc-500 tabular-nums">{public_personas} public</p>
       </div>
-      <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-        <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Chats Logged</p>
-        <p class="text-2xl font-bold mt-1 text-purple-400">{total_chats}</p>
-        <div class="mt-2 text-[11px] text-zinc-400">
-          <span>Messages safe in DB</span>
-        </div>
+      <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+        <p class="text-[11px] font-medium text-zinc-400">Messages</p>
+        <p class="text-2xl font-semibold mt-1.5 text-white tabular-nums">{total_chats}</p>
+        <p class="mt-1.5 text-[11px] text-zinc-500">Encrypted at rest</p>
       </div>
-      <div class="p-4 rounded-xl bg-dark-card border border-dark-border cursor-pointer hover:border-amber-500/50 transition" onclick="switchTab('reports')">
-        <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">AI Reports</p>
-        <p class="text-2xl font-bold mt-1 text-amber-400" id="stat-reports">{pending_reports}</p>
-        <div class="mt-2 text-[11px] text-zinc-400">
-          <span>{total_reports} total logged</span>
-        </div>
-      </div>
+      <button type="button" onclick="switchTab('reports')" class="text-left p-4 rounded-xl bg-surface-panel border border-surface-border hover:border-surface-borderStrong transition">
+        <p class="text-[11px] font-medium text-zinc-400">Open Reports</p>
+        <p class="text-2xl font-semibold mt-1.5 tabular-nums {'text-amber-400' if pending_reports else 'text-white'}" id="stat-reports">{pending_reports}</p>
+        <p class="mt-1.5 text-[11px] text-zinc-500 tabular-nums" id="stat-reports-total">{total_reports} total logged</p>
+      </button>
     </section>
 
-    <!-- NAVIGATION TABS -->
-    <div class="flex items-center space-x-2 border-b border-dark-border pb-3">
-      <button onclick="switchTab('users')" id="tab-btn-users" class="px-4 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 bg-brand-500 text-white">
-        <span>👥 User Accounts</span>
-      </button>
-      <button onclick="switchTab('reports')" id="tab-btn-reports" class="px-4 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 text-zinc-400 hover:text-white hover:bg-dark-hover">
-        <span>🚩 Moderation Reports</span>
-        <span class="px-1.5 py-0.5 text-[10px] rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/30 font-semibold">{pending_reports}</span>
-      </button>
-      <button onclick="switchTab('llm')" id="tab-btn-llm" class="px-4 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 text-zinc-400 hover:text-white hover:bg-dark-hover">
-        <span>📊 LLM Usage</span>
-      </button>
-    </div>
-
-    <!-- TAB 1: USERS MANAGEMENT -->
+    <!-- TAB 1: USERS -->
     <section id="tab-users" class="space-y-4">
-      <!-- Search & Filters -->
       <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div class="relative flex-1 max-w-md">
-          <input 
-            type="text" 
-            id="user-search-input" 
-            placeholder="Search by name, email, username, or ID..." 
+          <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-2.5 pointer-events-none" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.2-5.2M17 10a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <input
+            type="search"
+            id="user-search-input"
+            placeholder="Search name, email, username, or ID..."
             oninput="handleSearch()"
-            class="w-full pl-9 pr-4 py-2 rounded-lg bg-dark-card border border-dark-border text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-brand-500 transition"
+            class="w-full pl-9 pr-3 py-2 rounded-lg bg-surface-panel border border-surface-border text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition"
           >
-          <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </div>
 
-        <div class="flex items-center space-x-2 overflow-x-auto pb-1 sm:pb-0">
-          <select id="filter-provider" onchange="loadUsers()" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-xs text-zinc-300 focus:outline-none">
+        <div class="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+          <select id="filter-provider" onchange="loadUsers()" aria-label="Filter by auth provider" class="px-3 py-2 rounded-lg bg-surface-panel border border-surface-border text-xs text-zinc-300 focus:outline-none focus:border-zinc-500">
             <option value="all">All Providers</option>
             <option value="google">Google</option>
             <option value="local">Email / Local</option>
           </select>
-          <select id="filter-active" onchange="loadUsers()" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-xs text-zinc-300 focus:outline-none">
-            <option value="all">All Status</option>
-            <option value="true">Active Only</option>
-            <option value="false">Inactive Only</option>
+          <select id="filter-active" onchange="loadUsers()" aria-label="Filter by account status" class="px-3 py-2 rounded-lg bg-surface-panel border border-surface-border text-xs text-zinc-300 focus:outline-none focus:border-zinc-500">
+            <option value="all">All Statuses</option>
+            <option value="true">Active</option>
+            <option value="false">Disabled</option>
           </select>
-          <button onclick="openCreateUserModal()" class="px-3.5 py-2 rounded-lg bg-brand-600 hover:bg-brand-500 transition text-xs font-bold text-white flex items-center space-x-1.5 shadow-md shadow-brand-600/20">
-            <span>+ Add User</span>
+          <button type="button" onclick="loadUsers()" class="px-3 py-2 rounded-lg border border-surface-border bg-surface-panel hover:bg-surface-hover transition text-xs font-medium text-zinc-300">
+            Refresh
+          </button>
+          <button type="button" onclick="openCreateUserModal()" class="px-3.5 py-2 rounded-lg bg-white hover:bg-zinc-200 transition text-xs font-semibold text-zinc-950 whitespace-nowrap">
+            New User
           </button>
         </div>
       </div>
 
-      <!-- Users Table -->
-      <div class="overflow-x-auto rounded-xl border border-dark-border bg-dark-card">
+      <div class="overflow-x-auto rounded-xl border border-surface-border bg-surface-panel">
         <table class="w-full text-left text-xs text-zinc-300">
-          <thead class="bg-zinc-900/60 uppercase tracking-wider text-[10px] text-zinc-400 border-b border-dark-border">
+          <thead class="bg-surface-subtle text-[11px] font-medium text-zinc-400 border-b border-surface-border">
             <tr>
               <th class="px-4 py-3">User</th>
               <th class="px-4 py-3">Username</th>
-              <th class="px-4 py-3">Auth</th>
-              <th class="px-4 py-3">Roles</th>
+              <th class="px-4 py-3">Provider</th>
+              <th class="px-4 py-3">Role</th>
               <th class="px-4 py-3">Status</th>
               <th class="px-4 py-3">Joined</th>
               <th class="px-4 py-3 text-right">Actions</th>
             </tr>
           </thead>
-          <tbody id="users-table-body" class="divide-y divide-dark-border">
+          <tbody id="users-table-body" class="divide-y divide-surface-border">
             <tr>
-              <td colspan="7" class="px-4 py-8 text-center text-zinc-500">
-                <div class="inline-block animate-spin rounded-full h-5 w-5 border-2 border-brand-500 border-t-transparent mr-2"></div>
-                Loading user database...
-              </td>
+              <td colspan="7" class="px-4 py-10 text-center text-zinc-500">Loading users...</td>
             </tr>
           </tbody>
         </table>
       </div>
     </section>
 
-    <!-- TAB 2: LLM USAGE AND QUOTA -->
-    <section id="tab-llm" class="hidden space-y-4">
-      <div class="flex items-center justify-between gap-3">
-        <div>
-          <h2 class="text-sm font-bold text-white">LLM usage &amp; provider quota</h2>
-          <p class="text-[11px] text-zinc-400 mt-1">Observed request/token totals and the latest Groq rate-limit headers. No prompts or user identifiers are stored.</p>
-        </div>
-        <button onclick="loadLLMUsage()" class="shrink-0 px-3 py-2 rounded-lg border border-dark-border bg-dark-card hover:bg-dark-hover text-xs font-semibold text-zinc-300">Refresh</button>
-      </div>
-
-      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-          <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Requests · 24h</p>
-          <p id="llm-requests" class="text-2xl font-bold mt-1 text-white">—</p>
-          <p id="llm-request-breakdown" class="mt-2 text-[11px] text-zinc-400">Waiting for telemetry</p>
-        </div>
-        <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-          <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Tokens · 24h</p>
-          <p id="llm-tokens" class="text-2xl font-bold mt-1 text-sky-400">—</p>
-          <p id="llm-token-breakdown" class="mt-2 text-[11px] text-zinc-400">Input + output tokens</p>
-        </div>
-        <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-          <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Success rate · 24h</p>
-          <p id="llm-success-rate" class="text-2xl font-bold mt-1 text-emerald-400">—</p>
-          <p class="mt-2 text-[11px] text-zinc-400">Provider responses</p>
-        </div>
-        <div class="p-4 rounded-xl bg-dark-card border border-dark-border">
-          <p class="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">Avg latency · 24h</p>
-          <p id="llm-latency" class="text-2xl font-bold mt-1 text-amber-400">—</p>
-          <p class="mt-2 text-[11px] text-zinc-400">Across observed attempts</p>
-        </div>
-      </div>
-
-      <div class="rounded-xl border border-dark-border bg-dark-card p-4 space-y-3">
-        <div>
-          <h3 class="text-xs font-bold text-white">Latest Groq quota snapshot</h3>
-          <p class="text-[11px] text-zinc-500 mt-1">Quota data is supplied by Groq response headers and can be model-specific.</p>
-        </div>
-        <div id="llm-quota-cards" class="grid grid-cols-1 md:grid-cols-2 gap-3">
-          <p class="text-xs text-zinc-500">Waiting for telemetry</p>
-        </div>
-      </div>
-
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="rounded-xl border border-dark-border bg-dark-card p-4">
-          <h3 class="text-xs font-bold text-white mb-3">Daily token volume · 7 days</h3>
-          <div id="llm-daily-usage" class="space-y-3 text-xs text-zinc-400">Waiting for telemetry</div>
-        </div>
-        <div class="rounded-xl border border-dark-border bg-dark-card p-4 overflow-x-auto">
-          <h3 class="text-xs font-bold text-white mb-3">Usage by model · 7 days</h3>
-          <table class="w-full text-left text-xs text-zinc-300">
-            <thead class="text-[10px] uppercase tracking-wider text-zinc-500 border-b border-dark-border">
-              <tr><th class="py-2 pr-3">Provider / model</th><th class="py-2 px-2 text-right">Requests</th><th class="py-2 px-2 text-right">Tokens</th><th class="py-2 pl-2 text-right">Avg ms</th></tr>
-            </thead>
-            <tbody id="llm-model-usage" class="divide-y divide-dark-border">
-              <tr><td colspan="4" class="py-4 text-center text-zinc-500">Waiting for telemetry</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="rounded-xl border border-dark-border bg-dark-card p-4 overflow-x-auto">
-        <h3 class="text-xs font-bold text-white mb-3">Recent provider attempts · 24h</h3>
-        <table class="w-full text-left text-xs text-zinc-300">
-          <thead class="text-[10px] uppercase tracking-wider text-zinc-500 border-b border-dark-border">
-            <tr><th class="py-2 pr-3">Time</th><th class="py-2 px-2">Provider / model</th><th class="py-2 px-2">Status</th><th class="py-2 px-2 text-right">Tokens</th><th class="py-2 px-2 text-right">Latency</th><th class="py-2 pl-2">Details</th></tr>
-          </thead>
-          <tbody id="llm-recent-usage" class="divide-y divide-dark-border">
-            <tr><td colspan="6" class="py-4 text-center text-zinc-500">Waiting for telemetry</td></tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- TAB 3: REPORTS MANAGEMENT -->
+    <!-- TAB 2: MODERATION REPORTS -->
     <section id="tab-reports" class="hidden space-y-4">
       <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div class="relative flex-1 max-w-md">
-          <input 
-            type="text" 
-            id="report-search-input" 
-            placeholder="Search reports by companion, email, reason, text..." 
+          <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-2.5 pointer-events-none" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.2-5.2M17 10a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
+          <input
+            type="search"
+            id="report-search-input"
+            placeholder="Search companion, reporter email, reason..."
             oninput="handleReportSearch()"
-            class="w-full pl-9 pr-4 py-2 rounded-lg bg-dark-card border border-dark-border text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-brand-500 transition"
+            class="w-full pl-9 pr-3 py-2 rounded-lg bg-surface-panel border border-surface-border text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition"
           >
-          <svg class="w-4 h-4 text-zinc-500 absolute left-3 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
         </div>
 
-        <div class="flex items-center space-x-2 overflow-x-auto pb-1 sm:pb-0">
-          <select id="filter-report-status" onchange="loadReports()" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-xs text-zinc-300 focus:outline-none">
+        <div class="flex items-center gap-2 overflow-x-auto pb-1 sm:pb-0">
+          <select id="filter-report-status" onchange="loadReports()" aria-label="Filter by report status" class="px-3 py-2 rounded-lg bg-surface-panel border border-surface-border text-xs text-zinc-300 focus:outline-none focus:border-zinc-500">
             <option value="all">All Statuses</option>
             <option value="pending" selected>Pending Review</option>
             <option value="reviewed">Reviewed</option>
             <option value="actioned">Actioned</option>
             <option value="dismissed">Dismissed</option>
           </select>
-          <select id="filter-report-type" onchange="loadReports()" class="px-3 py-2 rounded-lg bg-dark-card border border-dark-border text-xs text-zinc-300 focus:outline-none">
+          <select id="filter-report-type" onchange="loadReports()" aria-label="Filter by report type" class="px-3 py-2 rounded-lg bg-surface-panel border border-surface-border text-xs text-zinc-300 focus:outline-none focus:border-zinc-500">
             <option value="all">All Types</option>
             <option value="message">Messages</option>
             <option value="persona">Personas</option>
           </select>
-          <button onclick="loadReports()" class="px-3 py-2 rounded-lg border border-dark-border bg-dark-input hover:bg-dark-hover transition text-xs font-semibold text-zinc-300">
+          <button type="button" onclick="loadReports()" class="px-3 py-2 rounded-lg border border-surface-border bg-surface-panel hover:bg-surface-hover transition text-xs font-medium text-zinc-300">
             Refresh
           </button>
         </div>
       </div>
 
-      <!-- Reports Table -->
-      <div class="rounded-xl border border-dark-border bg-dark-card overflow-hidden">
+      <div class="rounded-xl border border-surface-border bg-surface-panel overflow-hidden">
         <div class="overflow-x-auto">
           <table class="w-full text-left text-xs text-zinc-300">
-            <thead class="bg-dark-input text-[11px] font-semibold text-zinc-400 uppercase tracking-wider border-b border-dark-border">
+            <thead class="bg-surface-subtle text-[11px] font-medium text-zinc-400 border-b border-surface-border">
               <tr>
-                <th class="py-3 px-4">Date / ID</th>
+                <th class="py-3 px-4">Case</th>
                 <th class="py-3 px-4">Status</th>
-                <th class="py-3 px-4">Type / Target</th>
-                <th class="py-3 px-4">Category</th>
-                <th class="py-3 px-4">Reported Content / Notes</th>
+                <th class="py-3 px-4">Target</th>
+                <th class="py-3 px-4">Reason</th>
+                <th class="py-3 px-4">Content / Notes</th>
                 <th class="py-3 px-4">Reporter</th>
-                <th class="py-3 px-4 text-right">Moderation Actions</th>
+                <th class="py-3 px-4 text-right">Actions</th>
               </tr>
             </thead>
-            <tbody id="reports-table-body" class="divide-y divide-dark-border">
-              <tr><td colspan="7" class="py-8 text-center text-zinc-500">Loading reports...</td></tr>
+            <tbody id="reports-table-body" class="divide-y divide-surface-border">
+              <tr><td colspan="7" class="py-10 text-center text-zinc-500">Loading reports...</td></tr>
             </tbody>
           </table>
         </div>
       </div>
     </section>
 
-  </main>
-
-  <!-- EDIT USER MODAL -->
-  <div id="edit-user-modal" class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4">
-    <div class="bg-dark-card border border-dark-border rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
-      <div class="flex items-center justify-between border-b border-dark-border pb-3">
-        <h3 class="text-base font-bold text-white">Edit User Profile</h3>
-        <button onclick="closeEditModal()" class="text-zinc-400 hover:text-white text-lg">&times;</button>
+    <!-- TAB 3: LLM TELEMETRY -->
+    <section id="tab-llm" class="hidden space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold text-white">LLM usage &amp; provider quota</h2>
+          <p class="text-xs text-zinc-400 mt-0.5">Live request and token metrics plus latest Groq rate-limit headers. No prompts or user identifiers are logged.</p>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <span id="llm-sync-status" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-panel text-[11px] text-zinc-400 tabular-nums">
+            <span id="llm-sync-dot" class="w-1.5 h-1.5 rounded-full bg-zinc-500"></span>
+            <span id="llm-sync-text">Not synced yet</span>
+          </span>
+          <button type="button" id="llm-refresh-btn" onclick="loadLLMUsage(true)" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-surface-border bg-surface-panel hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-zinc-300 transition">
+            <svg id="llm-refresh-icon" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h5M20 20v-5h-5M5.6 18.4A9 9 0 0019.9 13M18.4 5.6A9 9 0 004.1 11"/></svg>
+            <span id="llm-refresh-label">Refresh</span>
+          </button>
+        </div>
       </div>
 
-      <form id="edit-user-form" onsubmit="saveUserEdit(event)" class="space-y-3.5">
-        <input type="hidden" id="edit-user-id">
-        <div>
-          <label class="block text-[11px] font-semibold text-zinc-400 uppercase tracking-wider mb-1">Email</label>
-          <input type="email" id="edit-email" required class="w-full px-3 py-2 rounded-lg bg-dark-input border border-dark-border text-xs text-white focus:outline-none focus:border-brand-500">
+      <div id="llm-error-banner" class="hidden px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-950/50 text-xs text-rose-200 flex items-center justify-between gap-3" role="alert">
+        <span id="llm-error-text">Unable to refresh LLM telemetry.</span>
+        <button type="button" onclick="loadLLMUsage(true)" class="shrink-0 px-2.5 py-1 rounded border border-rose-500/40 hover:bg-rose-900/50 text-[11px] font-medium text-rose-100">Retry</button>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400">Requests · 24h</p>
+          <p id="llm-requests" class="text-2xl font-semibold mt-1.5 text-white tabular-nums">—</p>
+          <p id="llm-request-breakdown" class="mt-1.5 text-[11px] text-zinc-500">Waiting for telemetry</p>
         </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div>
-            <label class="block text-[11px] font-semibold text-zinc-400 uppercase tracking-wider mb-1">Display Name</label>
-            <input type="text" id="edit-name" class="w-full px-3 py-2 rounded-lg bg-dark-input border border-dark-border text-xs text-white focus:outline-none focus:border-brand-500">
-          </div>
-          <div>
-            <label class="block text-[11px] font-semibold text-zinc-400 uppercase tracking-wider mb-1">Username</label>
-            <input type="text" id="edit-username" class="w-full px-3 py-2 rounded-lg bg-dark-input border border-dark-border text-xs text-white focus:outline-none focus:border-brand-500">
-          </div>
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400">Tokens · 24h</p>
+          <p id="llm-tokens" class="text-2xl font-semibold mt-1.5 text-white tabular-nums">—</p>
+          <p id="llm-token-breakdown" class="mt-1.5 text-[11px] text-zinc-500">Input + output</p>
         </div>
-        <div>
-          <label class="block text-[11px] font-semibold text-zinc-400 uppercase tracking-wider mb-1">Profile Picture URL</label>
-          <input type="text" id="edit-picture" class="w-full px-3 py-2 rounded-lg bg-dark-input border border-dark-border text-xs text-white focus:outline-none focus:border-brand-500">
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400">Success Rate · 24h</p>
+          <p id="llm-success-rate" class="text-2xl font-semibold mt-1.5 text-emerald-400 tabular-nums">—</p>
+          <p class="mt-1.5 text-[11px] text-zinc-500">Provider responses</p>
+        </div>
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400">Avg Latency · 24h</p>
+          <p id="llm-latency" class="text-2xl font-semibold mt-1.5 text-white tabular-nums">—</p>
+          <p class="mt-1.5 text-[11px] text-zinc-500">Observed attempts</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="lg:col-span-2 rounded-xl border border-surface-border bg-surface-panel p-4 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="text-xs font-semibold text-white">24-hour activity</h3>
+              <p id="llm-hourly-subtitle" class="text-[11px] text-zinc-500 mt-0.5">Requests per hour · stacked by outcome</p>
+            </div>
+            <div class="inline-flex items-center p-0.5 rounded-lg bg-surface-base border border-surface-border text-[11px]" role="tablist" aria-label="Activity metric">
+              <button type="button" data-chart-mode="requests" onclick="setHourlyChartMode('requests')" class="chart-mode-btn px-2.5 py-1 rounded-md font-medium bg-zinc-800 text-white transition">Requests</button>
+              <button type="button" data-chart-mode="tokens" onclick="setHourlyChartMode('tokens')" class="chart-mode-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition">Tokens</button>
+              <button type="button" data-chart-mode="latency" onclick="setHourlyChartMode('latency')" class="chart-mode-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition">Latency</button>
+            </div>
+          </div>
+          <div id="llm-hourly-chart" class="w-full min-h-[210px] flex items-center justify-center text-xs text-zinc-500">Waiting for telemetry</div>
+          <div id="llm-hourly-legend" class="mt-3 pt-2.5 border-t border-surface-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400"></div>
         </div>
 
-        <div class="pt-2 border-t border-dark-border space-y-2">
-          <label class="flex items-center space-x-2 text-xs text-zinc-300">
-            <input type="checkbox" id="edit-is-active" class="rounded bg-dark-input border-dark-border text-brand-600 focus:ring-0">
-            <span>Active Account</span>
-          </label>
-          <label class="flex items-center space-x-2 text-xs text-zinc-300">
-            <input type="checkbox" id="edit-verified-email" class="rounded bg-dark-input border-dark-border text-brand-600 focus:ring-0">
-            <span>Verified Email</span>
-          </label>
-          <label class="flex items-center space-x-2 text-xs text-zinc-300">
-            <input type="checkbox" id="edit-is-staff" class="rounded bg-dark-input border-dark-border text-brand-600 focus:ring-0">
-            <span>Staff Member (Admin Portal Access)</span>
-          </label>
-          <label class="flex items-center space-x-2 text-xs text-zinc-300">
-            <input type="checkbox" id="edit-is-superuser" class="rounded bg-dark-input border-dark-border text-brand-600 focus:ring-0">
-            <span>Superuser</span>
-          </label>
+        <div class="rounded-xl border border-surface-border bg-surface-panel p-4 flex flex-col">
+          <div class="mb-3">
+            <h3 class="text-xs font-semibold text-white">Outcome mix · 24h</h3>
+            <p class="text-[11px] text-zinc-500 mt-0.5">Share of provider attempts</p>
+          </div>
+          <div id="llm-outcome-chart" class="flex-1 flex flex-col items-center justify-center text-xs text-zinc-500">Waiting for telemetry</div>
         </div>
+      </div>
 
-        <div class="flex items-center justify-end space-x-2 pt-3 border-t border-dark-border">
-          <button type="button" onclick="closeEditModal()" class="px-4 py-2 rounded-lg bg-zinc-800 text-zinc-300 hover:bg-zinc-700 text-xs font-semibold">Cancel</button>
-          <button type="submit" class="px-4 py-2 rounded-lg bg-brand-600 text-white hover:bg-brand-500 text-xs font-bold">Save Changes</button>
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="rounded-xl border border-surface-border bg-surface-panel p-4">
+          <div class="flex items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="text-xs font-semibold text-white">Daily token volume · 7 days</h3>
+              <p class="text-[11px] text-zinc-500 mt-0.5">Input vs. output tokens</p>
+            </div>
+            <span id="llm-tz-label" class="text-[10px] font-mono text-zinc-500">IST</span>
+          </div>
+          <div id="llm-daily-chart" class="w-full min-h-[190px] flex items-center justify-center text-xs text-zinc-500">Waiting for telemetry</div>
+          <div class="mt-3 pt-2.5 border-t border-surface-border flex flex-wrap items-center gap-4 text-[11px] text-zinc-400">
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-zinc-400"></span>Input tokens</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-400"></span>Output tokens</span>
+          </div>
+        </div>
+        <div class="rounded-xl border border-surface-border bg-surface-panel p-4">
+          <div class="mb-3">
+            <h3 class="text-xs font-semibold text-white">Token share by model · 7 days</h3>
+            <p class="text-[11px] text-zinc-500 mt-0.5">Relative load across Groq &amp; Bedrock</p>
+          </div>
+          <div id="llm-model-chart" class="space-y-3 text-xs text-zinc-400">Waiting for telemetry</div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 space-y-3">
+        <div>
+          <h3 class="text-xs font-semibold text-white">Groq quota snapshot</h3>
+          <p class="text-[11px] text-zinc-500 mt-0.5">Reported per model from provider response headers.</p>
+        </div>
+        <div id="llm-quota-cards" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <p class="text-xs text-zinc-500">Waiting for telemetry</p>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 overflow-x-auto">
+        <h3 class="text-xs font-semibold text-white mb-3">Usage by model · 7 days</h3>
+        <table class="w-full text-left text-xs text-zinc-300">
+          <thead class="text-[11px] font-medium text-zinc-500 border-b border-surface-border">
+            <tr><th class="py-2 pr-3">Provider / Model</th><th class="py-2 px-2 text-right">Requests</th><th class="py-2 px-2 text-right">Health (ok / 429 / err)</th><th class="py-2 px-2 text-right">Tokens</th><th class="py-2 pl-2 text-right">Avg ms</th></tr>
+          </thead>
+          <tbody id="llm-model-usage" class="divide-y divide-surface-border">
+            <tr><td colspan="5" class="py-4 text-center text-zinc-500">Waiting for telemetry</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 overflow-x-auto">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="text-xs font-semibold text-white">Recent attempts · 24h (latest 30)</h3>
+          <span class="text-[10px] text-zinc-500">Auto-refreshes every 30s</span>
+        </div>
+        <table class="w-full text-left text-xs text-zinc-300">
+          <thead class="text-[11px] font-medium text-zinc-500 border-b border-surface-border">
+            <tr><th class="py-2 pr-3">Time</th><th class="py-2 px-2">Provider / Model</th><th class="py-2 px-2">Purpose</th><th class="py-2 px-2">Status</th><th class="py-2 px-2 text-right">Tokens</th><th class="py-2 px-2 text-right">Latency</th><th class="py-2 pl-2">Details</th></tr>
+          </thead>
+          <tbody id="llm-recent-usage" class="divide-y divide-surface-border">
+            <tr><td colspan="7" class="py-4 text-center text-zinc-500">Waiting for telemetry</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+  </main>
+
+  <!-- CREATE USER MODAL -->
+  <div id="create-user-modal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="create-modal-title">
+    <div class="bg-surface-panel border border-surface-borderStrong rounded-xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-surface-border pb-3">
+        <h3 id="create-modal-title" class="text-sm font-semibold text-white">Create User Account</h3>
+        <button type="button" onclick="closeCreateUserModal()" aria-label="Close" class="text-zinc-500 hover:text-white transition p-1">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <form id="create-user-form" onsubmit="submitCreateUser(event)" class="space-y-3.5">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-400 mb-1">Email</label>
+            <input type="email" id="create-email" required class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+          </div>
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-400 mb-1">Password</label>
+            <input type="password" id="create-password" minlength="6" placeholder="Min 6 characters" class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-400 mb-1">Display Name</label>
+            <input type="text" id="create-name" class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+          </div>
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-400 mb-1">Username</label>
+            <input type="text" id="create-username" class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+          </div>
+        </div>
+        <div class="pt-2 border-t border-surface-border grid grid-cols-2 gap-2 text-xs text-zinc-300">
+          <label class="flex items-center gap-2"><input type="checkbox" id="create-verified" checked class="rounded border-surface-border bg-surface-base"><span>Verified email</span></label>
+          <label class="flex items-center gap-2"><input type="checkbox" id="create-staff" class="rounded border-surface-border bg-surface-base"><span>Staff access</span></label>
+        </div>
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-surface-border">
+          <button type="button" onclick="closeCreateUserModal()" class="px-3.5 py-2 rounded-lg border border-surface-border bg-surface-subtle text-zinc-300 hover:bg-surface-hover text-xs font-medium">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold">Create User</button>
         </div>
       </form>
     </div>
   </div>
 
-  <!-- JAVASCRIPT CONTROLLER -->
+  <!-- EDIT USER MODAL -->
+  <div id="edit-user-modal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="edit-modal-title">
+    <div class="bg-surface-panel border border-surface-borderStrong rounded-xl w-full max-w-lg p-6 space-y-4 shadow-2xl">
+      <div class="flex items-center justify-between border-b border-surface-border pb-3">
+        <h3 id="edit-modal-title" class="text-sm font-semibold text-white">Edit User Account</h3>
+        <button type="button" onclick="closeEditModal()" aria-label="Close" class="text-zinc-500 hover:text-white transition p-1">
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <form id="edit-user-form" onsubmit="saveUserEdit(event)" class="space-y-3.5">
+        <input type="hidden" id="edit-user-id">
+        <div>
+          <label class="block text-[11px] font-medium text-zinc-400 mb-1">Email</label>
+          <input type="email" id="edit-email" required class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-400 mb-1">Display Name</label>
+            <input type="text" id="edit-name" class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+          </div>
+          <div>
+            <label class="block text-[11px] font-medium text-zinc-400 mb-1">Username</label>
+            <input type="text" id="edit-username" class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+          </div>
+        </div>
+        <div>
+          <label class="block text-[11px] font-medium text-zinc-400 mb-1">Avatar URL</label>
+          <input type="text" id="edit-picture" class="w-full px-3 py-2 rounded-lg bg-surface-base border border-surface-border text-xs text-white focus:outline-none focus:border-zinc-500">
+        </div>
+
+        <div class="pt-2 border-t border-surface-border grid grid-cols-2 gap-2.5 text-xs text-zinc-300">
+          <label class="flex items-center gap-2"><input type="checkbox" id="edit-is-active" class="rounded border-surface-border bg-surface-base"><span>Active account</span></label>
+          <label class="flex items-center gap-2"><input type="checkbox" id="edit-verified-email" class="rounded border-surface-border bg-surface-base"><span>Verified email</span></label>
+          <label class="flex items-center gap-2"><input type="checkbox" id="edit-is-staff" class="rounded border-surface-border bg-surface-base"><span>Staff access</span></label>
+          <label class="flex items-center gap-2"><input type="checkbox" id="edit-is-superuser" class="rounded border-surface-border bg-surface-base"><span>Superuser</span></label>
+        </div>
+
+        <div class="flex items-center justify-end gap-2 pt-3 border-t border-surface-border">
+          <button type="button" onclick="closeEditModal()" class="px-3.5 py-2 rounded-lg border border-surface-border bg-surface-subtle text-zinc-300 hover:bg-surface-hover text-xs font-medium">Cancel</button>
+          <button type="submit" class="px-4 py-2 rounded-lg bg-white text-zinc-950 hover:bg-zinc-200 text-xs font-semibold">Save Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- CONFIRM ACTION MODAL -->
+  <div id="confirm-modal" class="fixed inset-0 bg-black/75 backdrop-blur-sm z-50 hidden flex items-center justify-center p-4" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="bg-surface-panel border border-surface-borderStrong rounded-xl w-full max-w-sm p-5 space-y-4 shadow-2xl">
+      <div>
+        <h3 id="confirm-title" class="text-sm font-semibold text-white">Confirm action</h3>
+        <p id="confirm-message" class="text-xs text-zinc-400 mt-1.5 leading-relaxed"></p>
+      </div>
+      <div class="flex items-center justify-end gap-2 pt-2 border-t border-surface-border">
+        <button type="button" onclick="closeConfirmModal()" class="px-3.5 py-1.5 rounded-lg border border-surface-border bg-surface-subtle text-zinc-300 hover:bg-surface-hover text-xs font-medium">Cancel</button>
+        <button type="button" id="confirm-ok-btn" class="px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold">Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- CHART TOOLTIP -->
+  <div id="chart-tooltip" class="fixed z-50 hidden pointer-events-none px-2.5 py-2 rounded-lg border border-surface-borderStrong bg-zinc-950/95 shadow-2xl text-[11px] text-zinc-200 leading-relaxed tabular-nums"></div>
+
+  <!-- TOAST -->
+  <div id="toast" class="fixed bottom-5 right-5 z-50 hidden px-4 py-2.5 rounded-lg border text-xs font-medium shadow-xl"></div>
+
   <script>
     let currentUsers = [];
     let currentReports = [];
+    let activeTab = 'users';
+    let llmRequestSeq = 0;
+    let lastLLMData = null;
+    let hourlyChartMode = 'requests';
     let searchTimeout = null;
     let reportSearchTimeout = null;
+    let pendingConfirmAction = null;
+    let toastTimer = null;
     const consoleCsrfToken = "{csrf_token}";
 
-    function switchTab(tab) {{
+    function escapeHtml(value) {{
+      return String(value ?? '').replace(/[&<>"']/g, char => ({{
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }}[char]));
+    }}
+
+    function safeImageUrl(url) {{
+      const s = String(url || '').trim();
+      if (/^https?:\\/\\//i.test(s) || /^data:image\\//i.test(s)) return s;
+      return '';
+    }}
+
+    function formatNumber(value) {{
+      return Number(value || 0).toLocaleString();
+    }}
+
+    function formatCompact(value) {{
+      const n = Number(value || 0);
+      if (n >= 1000000) return `${{(n / 1000000).toFixed(n >= 10000000 ? 0 : 1)}}M`;
+      if (n >= 1000) return `${{(n / 1000).toFixed(n >= 10000 ? 0 : 1)}}k`;
+      return String(Math.round(n));
+    }}
+
+    function showChartTooltip(evt, rawTip) {{
+      const tip = document.getElementById('chart-tooltip');
+      if (!tip || !rawTip) return;
+      let spec = null;
+      try {{ spec = JSON.parse(rawTip); }} catch {{ return; }}
+      tip.replaceChildren();
+      if (spec.title) {{
+        const title = document.createElement('div');
+        title.className = 'font-semibold text-white mb-0.5';
+        title.textContent = spec.title;
+        tip.appendChild(title);
+      }}
+      (spec.rows || []).forEach(row => {{
+        const line = document.createElement('div');
+        if (row.cls) line.className = row.cls;
+        line.textContent = row.text;
+        tip.appendChild(line);
+      }});
+      tip.classList.remove('hidden');
+      const pad = 12;
+      const tipRect = tip.getBoundingClientRect();
+      let x = evt.clientX + pad;
+      let y = evt.clientY - tipRect.height - pad;
+      if (x + tipRect.width > window.innerWidth - 8) x = evt.clientX - tipRect.width - pad;
+      if (y < 8) y = evt.clientY + pad;
+      tip.style.left = `${{Math.max(8, x)}}px`;
+      tip.style.top = `${{Math.max(8, y)}}px`;
+    }}
+
+    function encodeTip(title, rows) {{
+      return escapeHtml(JSON.stringify({{ title, rows }}));
+    }}
+
+    function hideChartTooltip() {{
+      const tip = document.getElementById('chart-tooltip');
+      if (tip) tip.classList.add('hidden');
+    }}
+
+    function bindChartHover(container) {{
+      if (!container) return;
+      container.querySelectorAll('[data-tip]').forEach(el => {{
+        el.addEventListener('pointerenter', (e) => showChartTooltip(e, el.dataset.tip));
+        el.addEventListener('pointermove', (e) => showChartTooltip(e, el.dataset.tip));
+        el.addEventListener('pointerleave', hideChartTooltip);
+      }});
+    }}
+
+    function setHourlyChartMode(mode) {{
+      if (!['requests', 'tokens', 'latency'].includes(mode)) return;
+      hourlyChartMode = mode;
+      document.querySelectorAll('.chart-mode-btn').forEach(btn => {{
+        const active = btn.dataset.chartMode === mode;
+        btn.className = active
+          ? 'chart-mode-btn px-2.5 py-1 rounded-md font-medium bg-zinc-800 text-white transition'
+          : 'chart-mode-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition';
+      }});
+      const subtitle = document.getElementById('llm-hourly-subtitle');
+      if (subtitle) {{
+        subtitle.textContent = mode === 'requests'
+          ? 'Requests per hour · stacked by outcome'
+          : mode === 'tokens'
+            ? 'Input vs. output tokens per hour'
+            : 'Average provider latency per hour (ms)';
+      }}
+      if (lastLLMData) renderHourlyChart(lastLLMData.hourly || []);
+    }}
+
+    function renderHourlyChart(hourly) {{
+      const host = document.getElementById('llm-hourly-chart');
+      const legend = document.getElementById('llm-hourly-legend');
+      if (!host || !legend) return;
+      if (!hourly.length) {{
+        host.innerHTML = '<p class="text-xs text-zinc-500">No hourly telemetry available yet.</p>';
+        legend.innerHTML = '';
+        return;
+      }}
+
+      const W = 720, H = 205;
+      const ml = 44, mr = 14, mt = 14, mb = 28;
+      const cw = W - ml - mr;
+      const ch = H - mt - mb;
+      const n = hourly.length;
+      const step = cw / n;
+      const barW = Math.max(6, Math.min(18, step * 0.62));
+
+      let values = [];
+      if (hourlyChartMode === 'requests') {{
+        values = hourly.map(h => Number(h.requests || 0));
+      }} else if (hourlyChartMode === 'tokens') {{
+        values = hourly.map(h => Number(h.input_tokens || 0) + Number(h.output_tokens || 0));
+      }} else {{
+        values = hourly.map(h => Number(h.average_latency_ms || 0));
+      }}
+      const maxVal = Math.max(1, ...values);
+      const ticks = [0, 0.5, 1];
+      const gridLines = ticks.map(t => {{
+        const y = mt + ch - ch * t;
+        const lbl = hourlyChartMode === 'latency' ? `${{formatCompact(maxVal * t)}}ms` : formatCompact(maxVal * t);
+        return `<line x1="${{ml}}" y1="${{y.toFixed(1)}}" x2="${{W - mr}}" y2="${{y.toFixed(1)}}" stroke="#24242a" stroke-dasharray="${{t === 0 ? '' : '3 3'}}"/>
+                <text x="${{ml - 8}}" y="${{(y + 3.5).toFixed(1)}}" text-anchor="end" fill="#71717a" font-size="10" font-family="Inter, sans-serif">${{lbl}}</text>`;
+      }}).join('');
+
+      const xLabels = hourly.map((h, i) => {{
+        if (i % 4 !== 0 && i !== n - 1) return '';
+        const x = ml + step * i + step / 2;
+        return `<text x="${{x.toFixed(1)}}" y="${{H - 8}}" text-anchor="middle" fill="#71717a" font-size="10" font-family="Inter, sans-serif">${{escapeHtml(h.label)}}</text>`;
+      }}).join('');
+
+      let seriesSvg = '';
+      if (hourlyChartMode === 'requests') {{
+        seriesSvg = hourly.map((h, i) => {{
+          const cx = ml + step * i + step / 2;
+          const bx = cx - barW / 2;
+          const ok = Number(h.successes || 0);
+          const rl = Number(h.rate_limited || 0);
+          const fail = Number(h.failures || 0);
+          const tot = Number(h.requests || 0);
+          let curY = mt + ch;
+          const segs = [];
+          if (ok > 0) {{
+            const sh = (ok / maxVal) * ch;
+            curY -= sh;
+            segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1, sh).toFixed(1)}}" rx="1.5" fill="#10b981"/>`);
+          }}
+          if (rl > 0) {{
+            const sh = (rl / maxVal) * ch;
+            curY -= sh;
+            segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1, sh).toFixed(1)}}" rx="1.5" fill="#f59e0b"/>`);
+          }}
+          if (fail > 0) {{
+            const sh = (fail / maxVal) * ch;
+            curY -= sh;
+            segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1, sh).toFixed(1)}}" rx="1.5" fill="#f43f5e"/>`);
+          }}
+          if (tot === 0) {{
+            segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{(mt + ch - 2).toFixed(1)}}" width="${{barW.toFixed(1)}}" height="2" rx="1" fill="#27272a"/>`);
+          }}
+          const tip = encodeTip(h.label, [
+            {{ text: `${{formatNumber(tot)}} total requests` }},
+            {{ cls: 'text-emerald-400', text: `${{formatNumber(ok)}} success` }},
+            {{ cls: 'text-amber-400', text: `${{formatNumber(rl)}} rate-limited` }},
+            {{ cls: 'text-rose-400', text: `${{formatNumber(fail)}} failed` }},
+          ]);
+          return `<g class="cursor-default" data-tip="${{tip}}"><rect x="${{(ml + step * i).toFixed(1)}}" y="${{mt}}" width="${{step.toFixed(1)}}" height="${{ch}}" fill="transparent"/>${{segs.join('')}}</g>`;
+        }}).join('');
+        legend.innerHTML = `<div class="flex flex-wrap items-center gap-4">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-500"></span>Success</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-amber-500"></span>Rate limited</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-rose-500"></span>Failed</span>
+        </div><span class="tabular-nums text-zinc-500">Peak: ${{formatNumber(Math.max(0, ...values))}} req/h</span>`;
+      }} else if (hourlyChartMode === 'tokens') {{
+        seriesSvg = hourly.map((h, i) => {{
+          const cx = ml + step * i + step / 2;
+          const bx = cx - barW / 2;
+          const tin = Number(h.input_tokens || 0);
+          const tout = Number(h.output_tokens || 0);
+          const tot = tin + tout;
+          let curY = mt + ch;
+          const segs = [];
+          if (tin > 0) {{
+            const sh = (tin / maxVal) * ch;
+            curY -= sh;
+            segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1, sh).toFixed(1)}}" rx="1.5" fill="#71717a"/>`);
+          }}
+          if (tout > 0) {{
+            const sh = (tout / maxVal) * ch;
+            curY -= sh;
+            segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1, sh).toFixed(1)}}" rx="1.5" fill="#34d399"/>`);
+          }}
+          if (tot === 0) {{
+            segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{(mt + ch - 2).toFixed(1)}}" width="${{barW.toFixed(1)}}" height="2" rx="1" fill="#27272a"/>`);
+          }}
+          const tip = encodeTip(h.label, [
+            {{ text: `${{formatNumber(tot)}} total tokens` }},
+            {{ cls: 'text-zinc-300', text: `${{formatNumber(tin)}} input` }},
+            {{ cls: 'text-emerald-400', text: `${{formatNumber(tout)}} output` }},
+          ]);
+          return `<g class="cursor-default" data-tip="${{tip}}"><rect x="${{(ml + step * i).toFixed(1)}}" y="${{mt}}" width="${{step.toFixed(1)}}" height="${{ch}}" fill="transparent"/>${{segs.join('')}}</g>`;
+        }}).join('');
+        legend.innerHTML = `<div class="flex flex-wrap items-center gap-4">
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-zinc-500"></span>Input tokens</span>
+          <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-400"></span>Output tokens</span>
+        </div><span class="tabular-nums text-zinc-500">Peak: ${{formatNumber(Math.max(0, ...values))}} tok/h</span>`;
+      }} else {{
+        const activePts = hourly.map((h, i) => {{
+          const ms = Number(h.average_latency_ms || 0);
+          const x = ml + step * i + step / 2;
+          const y = mt + ch - (ms / maxVal) * ch;
+          return {{ x, y, ms, req: Number(h.requests || 0), label: h.label }};
+        }});
+        const linePath = activePts.filter(p => p.req > 0).map((p, idx) => `${{idx === 0 ? 'M' : 'L'}}${{p.x.toFixed(1)}},${{p.y.toFixed(1)}}`).join(' ');
+        const areaPts = activePts.filter(p => p.req > 0);
+        const areaPath = areaPts.length >= 2
+          ? `${{linePath}} L${{areaPts[areaPts.length - 1].x.toFixed(1)}},${{(mt + ch).toFixed(1)}} L${{areaPts[0].x.toFixed(1)}},${{(mt + ch).toFixed(1)}} Z`
+          : '';
+        const dots = activePts.map(p => {{
+          const tip = encodeTip(p.label, [
+            {{ text: p.req > 0 ? `${{formatNumber(Math.round(p.ms))}} ms avg` : 'No requests' }},
+            {{ cls: 'text-zinc-400', text: `${{formatNumber(p.req)}} req` }},
+          ]);
+          const dot = p.req > 0
+            ? `<circle cx="${{p.x.toFixed(1)}}" cy="${{p.y.toFixed(1)}}" r="3" fill="#fafafa" stroke="#09090b" stroke-width="1.5"/>`
+            : '';
+          return `<g class="cursor-default" data-tip="${{tip}}"><rect x="${{(p.x - step / 2).toFixed(1)}}" y="${{mt}}" width="${{step.toFixed(1)}}" height="${{ch}}" fill="transparent"/>${{dot}}</g>`;
+        }}).join('');
+        seriesSvg = `${{areaPath ? `<path d="${{areaPath}}" fill="url(#latGrad)"/>` : ''}}
+                     ${{linePath ? `<path d="${{linePath}}" fill="none" stroke="#e4e4e7" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>` : ''}}
+                     ${{dots}}`;
+        const nonZero = activePts.filter(p => p.req > 0).map(p => p.ms);
+        const peakMs = nonZero.length ? Math.round(Math.max(...nonZero)) : 0;
+        legend.innerHTML = `<div class="flex items-center gap-2"><span class="w-3 h-0.5 rounded bg-zinc-200 inline-block"></span><span>Avg latency per active hour</span></div><span class="tabular-nums text-zinc-500">Peak: ${{formatNumber(peakMs)}} ms</span>`;
+      }}
+
+      host.innerHTML = `<svg viewBox="0 0 ${{W}} ${{H}}" class="w-full h-[210px] overflow-visible" role="img" aria-label="24-hour LLM telemetry chart">
+        <defs>
+          <linearGradient id="latGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#ffffff" stop-opacity="0.16"/>
+            <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+          </linearGradient>
+        </defs>
+        ${{gridLines}}
+        ${{xLabels}}
+        ${{seriesSvg}}
+      </svg>`;
+      bindChartHover(host);
+    }}
+
+    function renderOutcomeChart(summary) {{
+      const host = document.getElementById('llm-outcome-chart');
+      if (!host) return;
+      const ok = Number(summary.successes || 0);
+      const rl = Number(summary.rate_limited || 0);
+      const fail = Number(summary.failures || 0);
+      const total = ok + rl + fail;
+      const r = 52;
+      const circ = 2 * Math.PI * r;
+      const pctOk = total ? Math.round((ok / total) * 100) : 0;
+
+      let offset = 0;
+      const segs = [];
+      [
+        {{ label: 'Success', count: ok, color: '#10b981' }},
+        {{ label: 'Rate limited', count: rl, color: '#f59e0b' }},
+        {{ label: 'Failed', count: fail, color: '#f43f5e' }},
+      ].forEach(item => {{
+        if (item.count <= 0 || total <= 0) return;
+        const len = (item.count / total) * circ;
+        const tip = encodeTip(`${{item.label}}`, [
+          {{ text: `${{formatNumber(item.count)}} requests (${{Math.round((item.count / total) * 100)}}%)` }},
+        ]);
+        segs.push(`<circle cx="70" cy="70" r="${{r}}" fill="none" stroke="${{item.color}}" stroke-width="14" stroke-dasharray="${{len.toFixed(2)}} ${{(circ - len).toFixed(2)}}" stroke-dashoffset="${{(-offset).toFixed(2)}}" transform="rotate(-90 70 70)" data-tip="${{tip}}" class="cursor-default"/>`);
+        offset += len;
+      }});
+
+      const emptyRing = total === 0
+        ? `<circle cx="70" cy="70" r="${{r}}" fill="none" stroke="#24242a" stroke-width="14"/>`
+        : '';
+
+      host.innerHTML = `<div class="flex flex-col items-center gap-4 w-full">
+        <div class="relative w-[140px] h-[140px]">
+          <svg viewBox="0 0 140 140" class="w-full h-full" role="img" aria-label="24-hour outcome breakdown">
+            ${{emptyRing}}
+            ${{segs.join('')}}
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+            <span class="text-xl font-semibold text-white tabular-nums">${{total ? `${{pctOk}}%` : '—'}}</span>
+            <span class="text-[10px] text-zinc-500">${{total ? 'success' : 'no data'}}</span>
+          </div>
+        </div>
+        <div class="w-full space-y-1.5 text-[11px] tabular-nums">
+          <div class="flex items-center justify-between"><span class="inline-flex items-center gap-2 text-zinc-300"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Success</span><span class="text-white font-medium">${{formatNumber(ok)}}</span></div>
+          <div class="flex items-center justify-between"><span class="inline-flex items-center gap-2 text-zinc-300"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Rate limited</span><span class="text-white font-medium">${{formatNumber(rl)}}</span></div>
+          <div class="flex items-center justify-between"><span class="inline-flex items-center gap-2 text-zinc-300"><span class="w-2 h-2 rounded-full bg-rose-500"></span>Failed</span><span class="text-white font-medium">${{formatNumber(fail)}}</span></div>
+        </div>
+      </div>`;
+      bindChartHover(host);
+    }}
+
+    function renderDailyChart(daily) {{
+      const host = document.getElementById('llm-daily-chart');
+      if (!host) return;
+      if (!daily.length) {{
+        host.innerHTML = '<p class="text-xs text-zinc-500">No recorded usage in the last 7 days.</p>';
+        return;
+      }}
+      const W = 560, H = 190;
+      const ml = 44, mr = 14, mt = 14, mb = 28;
+      const cw = W - ml - mr;
+      const ch = H - mt - mb;
+      const maxVal = Math.max(1, ...daily.map(d => Number(d.input_tokens || 0) + Number(d.output_tokens || 0)));
+      const step = cw / daily.length;
+      const barW = Math.max(14, Math.min(34, step * 0.56));
+
+      const grid = [0, 0.5, 1].map(t => {{
+        const y = mt + ch - ch * t;
+        return `<line x1="${{ml}}" y1="${{y.toFixed(1)}}" x2="${{W - mr}}" y2="${{y.toFixed(1)}}" stroke="#24242a" stroke-dasharray="${{t === 0 ? '' : '3 3'}}"/>
+                <text x="${{ml - 8}}" y="${{(y + 3.5).toFixed(1)}}" text-anchor="end" fill="#71717a" font-size="10" font-family="Inter, sans-serif">${{formatCompact(maxVal * t)}}</text>`;
+      }}).join('');
+
+      const bars = daily.map((d, i) => {{
+        const tin = Number(d.input_tokens || 0);
+        const tout = Number(d.output_tokens || 0);
+        const tot = tin + tout;
+        const cx = ml + step * i + step / 2;
+        const bx = cx - barW / 2;
+        const parts = (d.day || '').split('-');
+        const shortLbl = parts.length === 3 ? `${{parts[1]}}/${{parts[2]}}` : d.day;
+        let curY = mt + ch;
+        const segs = [];
+        if (tin > 0) {{
+          const sh = (tin / maxVal) * ch;
+          curY -= sh;
+          segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1.5, sh).toFixed(1)}}" rx="2" fill="#a1a1aa"/>`);
+        }}
+        if (tout > 0) {{
+          const sh = (tout / maxVal) * ch;
+          curY -= sh;
+          segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1.5, sh).toFixed(1)}}" rx="2" fill="#34d399"/>`);
+        }}
+        if (tot === 0) {{
+          segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{(mt + ch - 2).toFixed(1)}}" width="${{barW.toFixed(1)}}" height="2" rx="1" fill="#27272a"/>`);
+        }}
+        const tip = encodeTip(d.day, [
+          {{ text: `${{formatNumber(d.requests || 0)}} requests` }},
+          {{ cls: 'text-zinc-300', text: `${{formatNumber(tin)}} input tokens` }},
+          {{ cls: 'text-emerald-400', text: `${{formatNumber(tout)}} output tokens` }},
+          {{ cls: 'text-zinc-400 pt-0.5 border-t border-zinc-800 mt-0.5', text: `Total: ${{formatNumber(tot)}}` }},
+        ]);
+        return `<g class="cursor-default" data-tip="${{tip}}">
+          <rect x="${{(ml + step * i).toFixed(1)}}" y="${{mt}}" width="${{step.toFixed(1)}}" height="${{ch}}" fill="transparent"/>
+          ${{segs.join('')}}
+          <text x="${{cx.toFixed(1)}}" y="${{H - 8}}" text-anchor="middle" fill="#71717a" font-size="10" font-family="Inter, sans-serif">${{escapeHtml(shortLbl)}}</text>
+        </g>`;
+      }}).join('');
+
+      host.innerHTML = `<svg viewBox="0 0 ${{W}} ${{H}}" class="w-full h-[190px] overflow-visible" role="img" aria-label="7-day daily token volume chart">${{grid}}${{bars}}</svg>`;
+      bindChartHover(host);
+    }}
+
+    function renderModelShareChart(models) {{
+      const host = document.getElementById('llm-model-chart');
+      if (!host) return;
+      if (!models.length) {{
+        host.innerHTML = '<p class="text-xs text-zinc-500">No recorded usage in the last 7 days.</p>';
+        return;
+      }}
+      const palette = ['#fafafa', '#34d399', '#a1a1aa', '#38bdf8', '#f59e0b', '#71717a'];
+      const enriched = models.map((m, idx) => ({{
+        ...m,
+        totalTokens: Number(m.input_tokens || 0) + Number(m.output_tokens || 0),
+        color: palette[idx % palette.length],
+      }}));
+      const grandTotal = enriched.reduce((acc, m) => acc + m.totalTokens, 0);
+      const useTokens = grandTotal > 0;
+      const denom = useTokens ? grandTotal : Math.max(1, enriched.reduce((acc, m) => acc + Number(m.requests || 0), 0));
+
+      const stackBar = enriched.map(m => {{
+        const val = useTokens ? m.totalTokens : Number(m.requests || 0);
+        const pct = (val / denom) * 100;
+        if (pct <= 0) return '';
+        const tip = encodeTip(m.model, [
+          {{ cls: 'text-zinc-400 uppercase text-[10px]', text: String(m.provider || '') }},
+          {{ text: `${{formatNumber(m.totalTokens)}} tokens · ${{formatNumber(m.requests)}} req (${{Math.round(pct)}}%)` }},
+        ]);
+        return `<div class="h-full first:rounded-l-full last:rounded-r-full" style="width:${{pct.toFixed(2)}}%;background:${{m.color}}" data-tip="${{tip}}"></div>`;
+      }}).join('');
+
+      const rows = enriched.slice(0, 6).map(m => {{
+        const val = useTokens ? m.totalTokens : Number(m.requests || 0);
+        const pct = Math.round((val / denom) * 100);
+        return `<div class="space-y-1">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <div class="min-w-0 flex items-center gap-2">
+              <span class="w-2 h-2 rounded-sm shrink-0" style="background:${{m.color}}"></span>
+              <span class="font-mono text-zinc-200 truncate">${{escapeHtml(m.model)}}</span>
+              <span class="text-[10px] uppercase text-zinc-500 shrink-0">${{escapeHtml(m.provider)}}</span>
+            </div>
+            <span class="tabular-nums text-zinc-400 shrink-0">${{pct}}% · ${{formatCompact(val)}} ${{useTokens ? 'tok' : 'req'}}</span>
+          </div>
+          <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden"><div class="h-full rounded-full" style="width:${{Math.max(val > 0 ? 2 : 0, pct)}}%;background:${{m.color}}"></div></div>
+        </div>`;
+      }}).join('');
+
+      host.innerHTML = `<div class="h-3 rounded-full bg-zinc-800 overflow-hidden flex gap-px">${{stackBar}}</div><div class="space-y-2.5 pt-1">${{rows}}</div>`;
+      bindChartHover(host);
+    }}
+
+    function showToast(message, variant = 'info') {{
+      const el = document.getElementById('toast');
+      clearTimeout(toastTimer);
+      el.textContent = message;
+      el.className = 'fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg border text-xs font-medium shadow-xl ' + (
+        variant === 'error'
+          ? 'bg-rose-950/95 border-rose-500/40 text-rose-200'
+          : variant === 'success'
+            ? 'bg-emerald-950/95 border-emerald-500/40 text-emerald-200'
+            : 'bg-surface-panel border-surface-borderStrong text-zinc-100'
+      );
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 3500);
+    }}
+
+    function openConfirmModal(title, message, confirmLabel, onConfirm) {{
+      document.getElementById('confirm-title').textContent = title;
+      document.getElementById('confirm-message').textContent = message;
+      document.getElementById('confirm-ok-btn').textContent = confirmLabel || 'Confirm';
+      pendingConfirmAction = onConfirm;
+      document.getElementById('confirm-modal').classList.remove('hidden');
+    }}
+
+    function closeConfirmModal() {{
+      document.getElementById('confirm-modal').classList.add('hidden');
+      pendingConfirmAction = null;
+    }}
+
+    document.getElementById('confirm-ok-btn').addEventListener('click', async () => {{
+      const fn = pendingConfirmAction;
+      closeConfirmModal();
+      if (fn) await fn();
+    }});
+
+    document.addEventListener('keydown', (e) => {{
+      if (e.key === 'Escape') {{
+        closeEditModal();
+        closeCreateUserModal();
+        closeConfirmModal();
+      }}
+    }});
+
+    function switchTab(tab, updateHash = true) {{
+      if (!['users', 'reports', 'llm'].includes(tab)) tab = 'users';
+      hideChartTooltip();
+      activeTab = tab;
       document.getElementById('tab-users').classList.toggle('hidden', tab !== 'users');
-      document.getElementById('tab-llm').classList.toggle('hidden', tab !== 'llm');
       document.getElementById('tab-reports').classList.toggle('hidden', tab !== 'reports');
+      document.getElementById('tab-llm').classList.toggle('hidden', tab !== 'llm');
 
       ['users', 'reports', 'llm'].forEach(t => {{
         const btn = document.getElementById(`tab-btn-${{t}}`);
         if (!btn) return;
+        const indicator = btn.querySelector('.tab-indicator');
         if (t === tab) {{
-          btn.className = "px-4 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 bg-brand-500 text-white";
+          btn.classList.remove('text-zinc-400', 'hover:text-zinc-200');
+          btn.classList.add('text-white');
+          if (indicator) indicator.classList.remove('hidden');
         }} else {{
-          btn.className = "px-4 py-2 rounded-lg text-xs font-bold transition flex items-center space-x-2 text-zinc-400 hover:text-white hover:bg-dark-hover";
+          btn.classList.remove('text-white');
+          btn.classList.add('text-zinc-400', 'hover:text-zinc-200');
+          if (indicator) indicator.classList.add('hidden');
         }}
       }});
+      if (updateHash && location.hash !== `#${{tab}}`) {{
+        history.replaceState(null, '', `#${{tab}}`);
+      }}
       if (tab === 'llm') loadLLMUsage();
       if (tab === 'reports') loadReports();
+      if (tab === 'users') loadUsers();
     }}
 
     function handleReportSearch() {{
@@ -532,7 +1207,7 @@ class AdminConsoleWebView(View):
 
     async function loadReports() {{
       const tbody = document.getElementById('reports-table-body');
-      tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-zinc-500">Loading reports...</td></tr>`;
+      tbody.innerHTML = '<tr><td colspan="7" class="py-10 text-center text-zinc-500">Loading reports...</td></tr>';
 
       const search = document.getElementById('report-search-input')?.value.trim() || '';
       const status = document.getElementById('filter-report-status')?.value || 'all';
@@ -542,75 +1217,87 @@ class AdminConsoleWebView(View):
       if (search) url += `&search=${{encodeURIComponent(search)}}`;
 
       try {{
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${{res.status}}`);
+        const res = await fetch(url, {{ cache: 'no-store', credentials: 'same-origin' }});
+        if (!res.ok) throw new Error(res.status === 403 ? 'Session expired (reload to sign in)' : `HTTP ${{res.status}}`);
         const data = await res.json();
         currentReports = data.reports || [];
         renderReports(currentReports);
-        if (data.stats && document.getElementById('stat-reports')) {{
-          document.getElementById('stat-reports').textContent = data.stats.pending_reports || 0;
+        if (data.stats) {{
+          const pending = Number(data.stats.pending_reports || 0);
+          const total = Number(data.stats.total_reports || 0);
+          const statEl = document.getElementById('stat-reports');
+          const totalEl = document.getElementById('stat-reports-total');
+          const tabEl = document.getElementById('tab-count-reports');
+          if (statEl) {{
+            statEl.textContent = formatNumber(pending);
+            statEl.className = `text-2xl font-semibold mt-1.5 tabular-nums ${{pending ? 'text-amber-400' : 'text-white'}}`;
+          }}
+          if (totalEl) totalEl.textContent = `${{formatNumber(total)}} total logged`;
+          if (tabEl) {{
+            tabEl.textContent = formatNumber(pending);
+            tabEl.className = `tabular-nums text-[10px] px-1.5 py-0.5 rounded ${{pending ? 'bg-amber-500/15 text-amber-400 border border-amber-500/25' : 'bg-zinc-800 text-zinc-400'}}`;
+          }}
         }}
       }} catch (err) {{
-        tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-rose-400">Failed to load reports: ${{escapeHtml(err.message)}}</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="py-10 text-center text-rose-400">Failed to load reports: ${{escapeHtml(err.message)}}</td></tr>`;
       }}
     }}
 
     function renderReports(reports) {{
       const tbody = document.getElementById('reports-table-body');
       if (!reports.length) {{
-        tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-zinc-500">No content reports match the selected filters.</td></tr>`;
+        tbody.innerHTML = '<tr><td colspan="7" class="py-10 text-center text-zinc-500">No reports match the current filters.</td></tr>';
         return;
       }}
 
       tbody.innerHTML = reports.map(r => {{
         const caseNum = (r.id || '').replace(/-/g, '').slice(0, 8).toUpperCase();
-        const dateStr = r.created_at ? new Date(r.created_at).toLocaleString() : 'N/A';
+        const dateStr = r.created_at ? new Date(r.created_at).toLocaleString() : '—';
 
-        let statusBadge = '';
-        if (r.status === 'pending') {{
-          statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-400 border border-amber-500/20">Pending</span>';
-        }} else if (r.status === 'reviewed') {{
-          statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-blue-500/10 text-blue-400 border border-blue-500/20">Reviewed</span>';
-        }} else if (r.status === 'actioned') {{
-          statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Actioned</span>';
-        }} else {{
-          statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-700 text-zinc-400">Dismissed</span>';
-        }}
+        const statusMap = {{
+          pending: 'bg-amber-500/10 text-amber-400 border-amber-500/20',
+          reviewed: 'bg-sky-500/10 text-sky-400 border-sky-500/20',
+          actioned: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20',
+          dismissed: 'bg-zinc-800 text-zinc-400 border-zinc-700',
+        }};
+        const statusCls = statusMap[r.status] || statusMap.dismissed;
+        const statusLabel = escapeHtml((r.status || 'dismissed').charAt(0).toUpperCase() + (r.status || 'dismissed').slice(1));
 
         const typeBadge = r.content_type === 'persona'
-          ? '<span class="px-1.5 py-0.5 rounded text-[10px] bg-purple-500/10 text-purple-400 border border-purple-500/20">Persona</span>'
-          : '<span class="px-1.5 py-0.5 rounded text-[10px] bg-sky-500/10 text-sky-400 border border-sky-500/20">Message</span>';
+          ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-800 text-zinc-300 border border-surface-borderStrong">Persona</span>'
+          : '<span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-zinc-800/60 text-zinc-400 border border-surface-border">Message</span>';
 
+        const safeId = escapeHtml(r.id);
         return `
-          <tr class="hover:bg-dark-hover transition">
+          <tr class="hover:bg-surface-hover/60 transition">
             <td class="py-3 px-4 whitespace-nowrap">
-              <span class="font-mono text-zinc-400">#${{escapeHtml(caseNum)}}</span>
-              <div class="text-[10px] text-zinc-500">${{escapeHtml(dateStr)}}</div>
+              <span class="font-mono text-[11px] text-zinc-300">#${{escapeHtml(caseNum)}}</span>
+              <div class="text-[10px] text-zinc-500 mt-0.5">${{escapeHtml(dateStr)}}</div>
             </td>
-            <td class="py-3 px-4 whitespace-nowrap">${{statusBadge}}</td>
-            <td class="py-3 px-4">
-              <div class="font-semibold text-white">${{escapeHtml(r.persona_name || 'Companion')}}</div>
-              <div class="mt-0.5">${{typeBadge}}</div>
+            <td class="py-3 px-4 whitespace-nowrap">
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-medium border ${{statusCls}}">${{statusLabel}}</span>
             </td>
             <td class="py-3 px-4">
-              <span class="font-medium text-rose-400">${{escapeHtml(r.reason)}}</span>
+              <div class="font-medium text-white">${{escapeHtml(r.persona_name || 'Companion')}}</div>
+              <div class="mt-1">${{typeBadge}}</div>
             </td>
+            <td class="py-3 px-4 text-zinc-200">${{escapeHtml(r.reason)}}</td>
             <td class="py-3 px-4 max-w-xs">
-              ${{r.reported_text ? `<div class="truncate text-zinc-300 italic">"${{escapeHtml(r.reported_text)}}"</div>` : ''}}
-              ${{r.details ? `<div class="text-[10px] text-zinc-400 mt-1">Note: ${{escapeHtml(r.details)}}</div>` : ''}}
+              ${{r.reported_text ? `<div class="truncate text-zinc-300">"${{escapeHtml(r.reported_text)}}"</div>` : ''}}
+              ${{r.details ? `<div class="text-[10px] text-zinc-500 mt-1">Note: ${{escapeHtml(r.details)}}</div>` : ''}}
             </td>
             <td class="py-3 px-4 whitespace-nowrap">
-              <div class="text-white">${{escapeHtml(r.reporter_email || 'Anonymous')}}</div>
+              <div class="text-zinc-200">${{escapeHtml(r.reporter_email || 'Anonymous')}}</div>
               <div class="text-[10px] font-mono text-zinc-500">${{escapeHtml(r.user_identifier ? r.user_identifier.slice(0, 12) + '...' : '')}}</div>
             </td>
             <td class="py-3 px-4 text-right whitespace-nowrap space-x-1">
               ${{r.status === 'pending' ? `
-                <button onclick="updateReportStatus('${{r.id}}', 'reviewed')" class="px-2 py-1 rounded bg-blue-600/20 text-blue-400 hover:bg-blue-600/30 text-[11px] font-semibold border border-blue-500/30">Review</button>
-                <button onclick="updateReportStatus('${{r.id}}', 'actioned')" class="px-2 py-1 rounded bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600/30 text-[11px] font-semibold border border-emerald-500/30">Action</button>
-                <button onclick="updateReportStatus('${{r.id}}', 'dismissed')" class="px-2 py-1 rounded bg-zinc-800 text-zinc-400 hover:bg-zinc-700 text-[11px] font-semibold">Dismiss</button>
+                <button type="button" data-report-action="status" data-id="${{safeId}}" data-status="reviewed" class="px-2.5 py-1 rounded-md border border-surface-borderStrong bg-surface-subtle hover:bg-surface-hover text-zinc-200 text-[11px] font-medium">Review</button>
+                <button type="button" data-report-action="status" data-id="${{safeId}}" data-status="actioned" class="px-2.5 py-1 rounded-md bg-emerald-600/20 text-emerald-300 hover:bg-emerald-600/30 text-[11px] font-medium border border-emerald-500/30">Action</button>
+                <button type="button" data-report-action="status" data-id="${{safeId}}" data-status="dismissed" class="px-2.5 py-1 rounded-md border border-surface-border text-zinc-400 hover:text-white text-[11px] font-medium">Dismiss</button>
               ` : `
-                <button onclick="updateReportStatus('${{r.id}}', 'pending')" class="px-2 py-1 rounded bg-zinc-800 text-zinc-400 hover:bg-zinc-700 text-[11px] font-semibold">Reopen</button>
-                <button onclick="deleteReport('${{r.id}}')" class="px-2 py-1 rounded bg-rose-600/20 text-rose-400 hover:bg-rose-600/30 text-[11px] font-semibold border border-rose-500/30">Delete</button>
+                <button type="button" data-report-action="status" data-id="${{safeId}}" data-status="pending" class="px-2.5 py-1 rounded-md border border-surface-border bg-surface-subtle text-zinc-300 hover:bg-surface-hover text-[11px] font-medium">Reopen</button>
+                <button type="button" data-report-action="delete" data-id="${{safeId}}" class="px-2.5 py-1 rounded-md bg-rose-500/10 text-rose-300 hover:bg-rose-500/20 text-[11px] font-medium border border-rose-500/25">Delete</button>
               `}}
             </td>
           </tr>
@@ -618,71 +1305,117 @@ class AdminConsoleWebView(View):
       }}).join('');
     }}
 
+    document.getElementById('reports-table-body').addEventListener('click', (e) => {{
+      const btn = e.target.closest('button[data-report-action]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      if (btn.dataset.reportAction === 'status') {{
+        updateReportStatus(id, btn.dataset.status);
+      }} else if (btn.dataset.reportAction === 'delete') {{
+        openConfirmModal('Delete report record', 'This permanently removes the moderation report entry from the database.', 'Delete Report', () => deleteReport(id));
+      }}
+    }});
+
     async function updateReportStatus(reportId, newStatus) {{
       try {{
-        const res = await fetch(`/api/auth/admin/reports/${{reportId}}/`, {{
+        const res = await fetch(`/api/auth/admin/reports/${{encodeURIComponent(reportId)}}/`, {{
           method: 'PATCH',
-          headers: {{
-            'Content-Type': 'application/json',
-            'X-CSRFToken': consoleCsrfToken,
-          }},
+          headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': consoleCsrfToken }},
           body: JSON.stringify({{ status: newStatus }}),
         }});
         if (!res.ok) throw new Error(`HTTP ${{res.status}}`);
+        showToast(`Report marked as ${{newStatus}}.`, 'success');
         loadReports();
       }} catch (err) {{
-        alert('Failed to update report status: ' + err.message);
+        showToast('Failed to update report: ' + err.message, 'error');
       }}
     }}
 
     async function deleteReport(reportId) {{
-      if (!confirm('Are you sure you want to delete this report record?')) return;
       try {{
-        const res = await fetch(`/api/auth/admin/reports/${{reportId}}/`, {{
+        const res = await fetch(`/api/auth/admin/reports/${{encodeURIComponent(reportId)}}/`, {{
           method: 'DELETE',
-          headers: {{
-            'X-CSRFToken': consoleCsrfToken,
-          }},
+          headers: {{ 'X-CSRFToken': consoleCsrfToken }},
         }});
         if (!res.ok) throw new Error(`HTTP ${{res.status}}`);
+        showToast('Report deleted.', 'success');
         loadReports();
       }} catch (err) {{
-        alert('Failed to delete report: ' + err.message);
+        showToast('Failed to delete report: ' + err.message, 'error');
       }}
     }}
 
-    function escapeHtml(value) {{
-      return String(value ?? '').replace(/[&<>"']/g, char => ({{
-        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-      }}[char]));
+    function setLLMSyncState(state, message) {{
+      const dot = document.getElementById('llm-sync-dot');
+      const text = document.getElementById('llm-sync-text');
+      const btn = document.getElementById('llm-refresh-btn');
+      const icon = document.getElementById('llm-refresh-icon');
+      const label = document.getElementById('llm-refresh-label');
+      if (text) text.textContent = message;
+      if (dot) {{
+        dot.className = 'w-1.5 h-1.5 rounded-full ' + (
+          state === 'live' ? 'bg-emerald-400'
+          : state === 'syncing' ? 'bg-sky-400 animate-pulse'
+          : state === 'error' ? 'bg-rose-400'
+          : 'bg-zinc-500'
+        );
+      }}
+      if (btn) btn.disabled = state === 'syncing';
+      if (icon) icon.classList.toggle('animate-spin', state === 'syncing');
+      if (label) label.textContent = state === 'syncing' ? 'Syncing...' : 'Refresh';
     }}
 
-    function formatNumber(value) {{
-      return Number(value || 0).toLocaleString();
-    }}
-
-    async function loadLLMUsage() {{
+    async function loadLLMUsage(isManual = false) {{
+      const seq = ++llmRequestSeq;
       const quotaCards = document.getElementById('llm-quota-cards');
+      const errorBanner = document.getElementById('llm-error-banner');
+      const errorText = document.getElementById('llm-error-text');
+      setLLMSyncState('syncing', 'Syncing...');
+
       try {{
-        const response = await fetch('/api/llm/usage/');
-        if (!response.ok) throw new Error(`HTTP ${{response.status}}`);
+        const response = await fetch('/api/llm/usage/', {{
+          cache: 'no-store',
+          credentials: 'same-origin',
+          headers: {{ 'Accept': 'application/json' }},
+        }});
+        if (seq !== llmRequestSeq) return;
+        if (!response.ok) {{
+          throw new Error(response.status === 403 ? 'Session expired — reload the page to sign in again.' : `HTTP ${{response.status}}`);
+        }}
         const data = await response.json();
+        if (seq !== llmRequestSeq) return;
+
+        if (errorBanner) errorBanner.classList.add('hidden');
         const summary = data.summary || {{}};
         const requestCount = Number(summary.requests || 0);
         const successes = Number(summary.successes || 0);
+        const failures = Number(summary.failures || 0);
+        const rateLimited = Number(summary.rate_limited || 0);
         const tokensIn = Number(summary.input_tokens || 0);
         const tokensOut = Number(summary.output_tokens || 0);
         const totalTokens = tokensIn + tokensOut;
+
+        const tabCountLlm = document.getElementById('tab-count-llm');
+        if (tabCountLlm) tabCountLlm.textContent = formatNumber(requestCount);
+        const tzLabel = document.getElementById('llm-tz-label');
+        if (tzLabel) tzLabel.textContent = data.timezone === 'Asia/Kolkata' ? 'IST (UTC+5:30)' : (data.timezone || 'UTC');
+
         document.getElementById('llm-requests').textContent = formatNumber(requestCount);
         document.getElementById('llm-request-breakdown').textContent =
-          `${{formatNumber(successes)}} succeeded · ${{formatNumber(summary.failures)}} failed · ${{formatNumber(summary.rate_limited)}} rate limited`;
+          `${{formatNumber(successes)}} ok · ${{formatNumber(failures)}} failed · ${{formatNumber(rateLimited)}} rate-limited`;
         document.getElementById('llm-tokens').textContent = formatNumber(totalTokens);
         document.getElementById('llm-token-breakdown').textContent =
-          `${{formatNumber(tokensIn)}} input · ${{formatNumber(tokensOut)}} output`;
+          `${{formatNumber(tokensIn)}} in · ${{formatNumber(tokensOut)}} out`;
         document.getElementById('llm-success-rate').textContent =
           `${{requestCount ? Math.round((successes / requestCount) * 100) : 0}}%`;
         document.getElementById('llm-latency').textContent =
           `${{formatNumber(Math.round(summary.average_latency_ms || 0))}} ms`;
+
+        lastLLMData = data;
+        renderHourlyChart(data.hourly || []);
+        renderOutcomeChart(summary);
+        renderDailyChart(data.daily || []);
+        renderModelShareChart(data.models || []);
 
         const quotas = data.quota_snapshots || [];
         quotaCards.innerHTML = quotas.length ? quotas.map(quota => {{
@@ -691,48 +1424,41 @@ class AdminConsoleWebView(View):
           const tokenRemaining = quota.rate_limit_remaining_tokens;
           const requestLimit = quota.rate_limit_limit_requests;
           const requestRemaining = quota.rate_limit_remaining_requests;
-          const tokenPercent = tokenLimit > 0 && tokenRemaining !== null
-            ? Math.max(0, Math.min(100, (tokenRemaining / tokenLimit) * 100)) : null;
-          const observedAt = new Date(quota.observed_at).toLocaleString();
+          const hasTokenQuota = tokenLimit != null && tokenRemaining != null && Number(tokenLimit) > 0;
+          const tokenPercent = hasTokenQuota
+            ? Math.max(0, Math.min(100, (Number(tokenRemaining) / Number(tokenLimit)) * 100)) : null;
+          const observedAt = quota.observed_at ? new Date(quota.observed_at).toLocaleString() : '—';
           return `
-            <div class="rounded-lg bg-dark-input border border-dark-border p-3 space-y-2">
+            <div class="rounded-lg bg-surface-base border border-surface-border p-3.5 space-y-2">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-xs font-bold text-white">${{model}}</span>
-                <span class="text-[10px] text-zinc-500">Observed ${{escapeHtml(observedAt)}}</span>
+                <span class="text-xs font-medium text-white font-mono">${{model}}</span>
+                <span class="text-[10px] text-zinc-500 tabular-nums">${{escapeHtml(observedAt)}}</span>
               </div>
-              ${{tokenLimit !== null && tokenRemaining !== null ? `
-                <div class="flex justify-between text-[11px] text-zinc-400"><span>Tokens remaining</span><span>${{formatNumber(tokenRemaining)}} / ${{formatNumber(tokenLimit)}}</span></div>
-                <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden"><div class="h-full bg-sky-500 rounded-full" style="width:${{tokenPercent}}%"></div></div>
+              ${{hasTokenQuota ? `
+                <div class="flex justify-between text-[11px] text-zinc-400 tabular-nums"><span>Tokens remaining</span><span>${{formatNumber(tokenRemaining)}} / ${{formatNumber(tokenLimit)}}</span></div>
+                <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden"><div class="h-full bg-zinc-200 rounded-full" style="width:${{tokenPercent}}%"></div></div>
                 <p class="text-[10px] text-zinc-500">Reset: ${{escapeHtml(quota.rate_limit_reset_tokens || 'not reported')}}</p>
               ` : '<p class="text-[11px] text-zinc-500">Token quota headers not reported</p>'}}
-              ${{requestLimit !== null && requestRemaining !== null
-                ? `<p class="text-[11px] text-zinc-400">Requests remaining: ${{formatNumber(requestRemaining)}} / ${{formatNumber(requestLimit)}} · reset ${{escapeHtml(quota.rate_limit_reset_requests || 'unknown')}}</p>`
+              ${{requestLimit != null && requestRemaining != null
+                ? `<p class="text-[11px] text-zinc-400 tabular-nums">Requests: ${{formatNumber(requestRemaining)}} / ${{formatNumber(requestLimit)}} · reset ${{escapeHtml(quota.rate_limit_reset_requests || 'unknown')}}</p>`
                 : ''}}
             </div>`;
-        }}).join('') : '<p class="text-xs text-zinc-500">No Groq quota headers observed yet. Make a request and refresh to populate this snapshot.</p>';
-
-        const daily = data.daily || [];
-        const maxDailyTokens = Math.max(1, ...daily.map(day =>
-          Number(day.input_tokens || 0) + Number(day.output_tokens || 0)));
-        document.getElementById('llm-daily-usage').innerHTML = daily.length ? daily.map(day => {{
-          const count = Number(day.input_tokens || 0) + Number(day.output_tokens || 0);
-          const width = Math.max(2, (count / maxDailyTokens) * 100);
-          return `<div>
-            <div class="flex justify-between mb-1"><span>${{escapeHtml(day.day)}}</span><span>${{formatNumber(count)}} tokens · ${{formatNumber(day.requests)}} requests</span></div>
-            <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden"><div class="h-full bg-brand-500 rounded-full" style="width:${{width}}%"></div></div>
-          </div>`;
-        }}).join('') : '<p class="text-xs text-zinc-500">No recorded usage in the last 7 days.</p>';
+        }}).join('') : '<p class="text-xs text-zinc-500">No Groq quota headers observed yet.</p>';
 
         const models = data.models || [];
         document.getElementById('llm-model-usage').innerHTML = models.length ? models.map(model => {{
           const tokens = Number(model.input_tokens || 0) + Number(model.output_tokens || 0);
+          const ok = Number(model.successes || 0);
+          const rl = Number(model.rate_limited || 0);
+          const fail = Number(model.failures != null ? model.failures : Math.max(0, Number(model.requests || 0) - ok - rl));
           return `<tr>
-            <td class="py-2 pr-3"><span class="text-zinc-400">${{escapeHtml(model.provider)}}</span><br><span class="font-medium text-white">${{escapeHtml(model.model)}}</span></td>
-            <td class="py-2 px-2 text-right">${{formatNumber(model.requests)}}</td>
-            <td class="py-2 px-2 text-right">${{formatNumber(tokens)}}</td>
-            <td class="py-2 pl-2 text-right">${{formatNumber(Math.round(model.average_latency_ms || 0))}}</td>
+            <td class="py-2 pr-3"><span class="text-[10px] uppercase tracking-wider text-zinc-500">${{escapeHtml(model.provider)}}</span><br><span class="font-mono text-zinc-100">${{escapeHtml(model.model)}}</span></td>
+            <td class="py-2 px-2 text-right tabular-nums">${{formatNumber(model.requests)}}</td>
+            <td class="py-2 px-2 text-right tabular-nums whitespace-nowrap text-[11px]"><span class="text-emerald-400">${{formatNumber(ok)}}</span><span class="text-zinc-600"> / </span><span class="${{rl ? 'text-amber-400' : 'text-zinc-500'}}">${{formatNumber(rl)}}</span><span class="text-zinc-600"> / </span><span class="${{fail ? 'text-rose-400' : 'text-zinc-500'}}">${{formatNumber(fail)}}</span></td>
+            <td class="py-2 px-2 text-right tabular-nums">${{formatNumber(tokens)}}</td>
+            <td class="py-2 pl-2 text-right tabular-nums">${{formatNumber(Math.round(model.average_latency_ms || 0))}}</td>
           </tr>`;
-        }}).join('') : '<tr><td colspan="4" class="py-4 text-center text-zinc-500">No recorded usage in the last 7 days.</td></tr>';
+        }}).join('') : '<tr><td colspan="5" class="py-4 text-center text-zinc-500">No recorded usage in the last 7 days.</td></tr>';
 
         const recent = data.recent || [];
         document.getElementById('llm-recent-usage').innerHTML = recent.length ? recent.map(item => {{
@@ -742,19 +1468,25 @@ class AdminConsoleWebView(View):
           const statusColor = item.status === 'success' ? 'text-emerald-400'
             : item.status === 'rate_limited' ? 'text-amber-400' : 'text-rose-400';
           return `<tr>
-            <td class="py-2 pr-3 whitespace-nowrap">${{escapeHtml(new Date(item.created_at).toLocaleString())}}</td>
-            <td class="py-2 px-2"><span class="text-zinc-400">${{escapeHtml(item.provider)}}</span><br><span class="text-white">${{escapeHtml(item.model)}}</span></td>
-            <td class="py-2 px-2 ${{statusColor}}">${{escapeHtml(item.status)}}</td>
-            <td class="py-2 px-2 text-right">${{tokens}}</td>
-            <td class="py-2 px-2 text-right">${{formatNumber(item.duration_ms)}} ms</td>
-            <td class="py-2 pl-2 text-zinc-500">${{escapeHtml(detail)}}</td>
+            <td class="py-2 pr-3 whitespace-nowrap text-zinc-400 tabular-nums">${{escapeHtml(new Date(item.created_at).toLocaleString())}}</td>
+            <td class="py-2 px-2"><span class="text-[10px] uppercase tracking-wider text-zinc-500">${{escapeHtml(item.provider)}}</span><br><span class="font-mono text-zinc-100">${{escapeHtml(item.model)}}</span></td>
+            <td class="py-2 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded bg-zinc-800/80 border border-surface-border text-[10px] font-mono text-zinc-300">${{escapeHtml(item.purpose || 'chat')}}</span></td>
+            <td class="py-2 px-2 font-medium ${{statusColor}}">${{escapeHtml(item.status)}}</td>
+            <td class="py-2 px-2 text-right tabular-nums">${{tokens}}</td>
+            <td class="py-2 px-2 text-right tabular-nums">${{formatNumber(item.duration_ms)}} ms</td>
+            <td class="py-2 pl-2 text-zinc-500 font-mono text-[11px]">${{escapeHtml(detail)}}</td>
           </tr>`;
-        }}).join('') : '<tr><td colspan="6" class="py-4 text-center text-zinc-500">No provider attempts in the last 24 hours.</td></tr>';
+        }}).join('') : '<tr><td colspan="7" class="py-4 text-center text-zinc-500">No provider attempts in the last 24 hours.</td></tr>';
+
+        const syncedAt = data.generated_at ? new Date(data.generated_at) : new Date();
+        setLLMSyncState('live', `Synced ${{syncedAt.toLocaleTimeString()}}`);
+        if (isManual) showToast('LLM telemetry updated.', 'success');
       }} catch (err) {{
-        console.error('Failed to load LLM usage:', err);
-        quotaCards.innerHTML = `<p class="text-xs text-rose-400">Unable to load LLM usage (${{
-          escapeHtml(err.message)
-        }}). Check admin access and database migrations.</p>`;
+        if (seq !== llmRequestSeq) return;
+        setLLMSyncState('error', 'Sync failed');
+        if (errorText) errorText.textContent = `Unable to load LLM telemetry: ${{err.message}}`;
+        if (errorBanner) errorBanner.classList.remove('hidden');
+        if (isManual) showToast('Failed to refresh LLM telemetry.', 'error');
       }}
     }}
 
@@ -771,15 +1503,36 @@ class AdminConsoleWebView(View):
       const url = `/api/auth/admin/users/${{query ? `?${{query}}` : ''}}`;
 
       try {{
-        const res = await fetch(url);
-        if (!res.ok) throw new Error(`HTTP ${{res.status}}`);
+        const res = await fetch(url, {{ cache: 'no-store', credentials: 'same-origin' }});
+        if (!res.ok) throw new Error(res.status === 403 ? 'Session expired (reload to sign in)' : `HTTP ${{res.status}}`);
         const data = await res.json();
         currentUsers = data.users || [];
         renderUsers(currentUsers);
+        if (data.stats) {{
+          const s = data.stats;
+          const total = Number(s.total_users || 0);
+          const google = Number(s.google_users || 0);
+          const googlePct = Math.round((google / Math.max(total, 1)) * 100);
+          const supers = Number(s.superuser_users || 0);
+          document.getElementById('stat-total').textContent = formatNumber(total);
+          document.getElementById('stat-active').textContent = `${{formatNumber(s.active_users)}} active`;
+          document.getElementById('tab-count-users').textContent = formatNumber(total);
+          const googleEl = document.getElementById('stat-google');
+          const googlePctEl = document.getElementById('stat-google-pct');
+          const localEl = document.getElementById('stat-local');
+          const verifiedEl = document.getElementById('stat-verified');
+          const staffEl = document.getElementById('stat-staff');
+          const superEl = document.getElementById('stat-superusers');
+          if (googleEl) googleEl.textContent = formatNumber(google);
+          if (googlePctEl) googlePctEl.textContent = `${{googlePct}}% of users`;
+          if (localEl) localEl.textContent = formatNumber(s.local_users);
+          if (verifiedEl) verifiedEl.textContent = `${{formatNumber(s.verified_users)}} verified`;
+          if (staffEl) staffEl.textContent = formatNumber(s.staff_users);
+          if (superEl) superEl.textContent = `${{formatNumber(supers)}} superuser${{supers !== 1 ? 's' : ''}}`;
+        }}
       }} catch (err) {{
-        console.error('Failed to load users:', err);
         document.getElementById('users-table-body').innerHTML = `
-          <tr><td colspan="7" class="px-4 py-6 text-center text-rose-400">Failed to load users. (${{err.message}})</td></tr>
+          <tr><td colspan="7" class="px-4 py-8 text-center text-rose-400">Failed to load users (${{escapeHtml(err.message)}}).</td></tr>
         `;
       }}
     }}
@@ -787,66 +1540,136 @@ class AdminConsoleWebView(View):
     function renderUsers(users) {{
       const tbody = document.getElementById('users-table-body');
       if (!users.length) {{
-        tbody.innerHTML = `<tr><td colspan="7" class="px-4 py-6 text-center text-zinc-500">No users found.</td></tr>`;
+        tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-10 text-center text-zinc-500">No users match the current filters.</td></tr>';
         return;
       }}
 
-      tbody.innerHTML = users.map(u => `
-        <tr class="hover:bg-dark-hover/50 transition">
-          <td class="px-4 py-3">
-            <div class="flex items-center space-x-3">
-              <img src="${{u.picture || 'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde'}}" class="w-8 h-8 rounded-full object-cover border border-zinc-700">
-              <div>
-                <p class="font-bold text-white text-xs">${{u.name || 'Unnamed'}}</p>
-                <p class="text-[11px] text-zinc-400">${{u.email}}</p>
+      tbody.innerHTML = users.map(u => {{
+        const safeName = escapeHtml(u.name || 'Unnamed');
+        const safeEmail = escapeHtml(u.email || '');
+        const safeUsername = escapeHtml(u.username || '—');
+        const safeId = escapeHtml(u.id || '');
+        const initial = escapeHtml(((u.name || u.email || '?').trim().charAt(0) || '?').toUpperCase());
+        const imgUrl = safeImageUrl(u.picture);
+        const avatar = imgUrl
+          ? `<img src="${{escapeHtml(imgUrl)}}" alt="" class="w-8 h-8 rounded-full object-cover border border-surface-borderStrong shrink-0">`
+          : `<div class="w-8 h-8 rounded-full bg-zinc-800 border border-surface-borderStrong text-zinc-300 text-xs font-semibold flex items-center justify-center shrink-0">${{initial}}</div>`;
+
+        const providerLabel = u.auth_provider === 'google' ? 'Google' : 'Email';
+        const providerCls = u.auth_provider === 'google'
+          ? 'bg-zinc-800 text-zinc-200 border-surface-borderStrong'
+          : 'bg-surface-subtle text-zinc-400 border-surface-border';
+
+        return `
+          <tr class="hover:bg-surface-hover/60 transition">
+            <td class="px-4 py-3">
+              <div class="flex items-center gap-3">
+                ${{avatar}}
+                <div class="min-w-0">
+                  <p class="font-medium text-white text-xs truncate">${{safeName}}</p>
+                  <p class="text-[11px] text-zinc-400 truncate">${{safeEmail}}</p>
+                </div>
               </div>
-            </div>
-          </td>
-          <td class="px-4 py-3 font-mono text-[11px] text-zinc-300">
-            @${{u.username || '—'}}
-          </td>
-          <td class="px-4 py-3">
-            <span class="px-2 py-0.5 rounded text-[10px] font-bold uppercase ${{u.auth_provider === 'google' ? 'bg-sky-500/10 text-sky-400 border border-sky-500/20' : 'bg-indigo-500/10 text-indigo-400 border border-indigo-500/20'}}">
-              ${{u.auth_provider}}
-            </span>
-          </td>
-          <td class="px-4 py-3">
-            <div class="flex items-center space-x-1">
-              ${{u.is_superuser ? '<span class="px-1.5 py-0.5 rounded text-[9px] bg-amber-500/10 text-amber-400 font-bold">SUPER</span>' : ''}}
-              ${{u.is_staff ? '<span class="px-1.5 py-0.5 rounded text-[9px] bg-purple-500/10 text-purple-400 font-bold">STAFF</span>' : ''}}
-              ${{!u.is_staff && !u.is_superuser ? '<span class="text-zinc-500 text-[11px]">User</span>' : ''}}
-            </div>
-          </td>
-          <td class="px-4 py-3">
-            <span class="inline-flex items-center space-x-1.5 px-2 py-0.5 rounded text-[10px] font-semibold ${{u.is_active ? 'bg-emerald-500/10 text-emerald-400' : 'bg-rose-500/10 text-rose-400'}}">
-              <span class="w-1.5 h-1.5 rounded-full ${{u.is_active ? 'bg-emerald-500' : 'bg-rose-500'}}"></span>
-              <span>${{u.is_active ? 'Active' : 'Disabled'}}</span>
-            </span>
-          </td>
-          <td class="px-4 py-3 text-[11px] text-zinc-400">
-            ${{u.created_at ? u.created_at.split('T')[0] : '—'}}
-          </td>
-          <td class="px-4 py-3 text-right space-x-1.5">
-            <button onclick="openEditModal('${{u.id}}')" class="px-2 py-1 rounded bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-[11px] font-semibold transition">
-              Edit
-            </button>
-            <button onclick="confirmDeleteUser('${{u.id}}', '${{u.email}}')" class="px-2 py-1 rounded bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-800/40 text-[11px] font-semibold transition">
-              Delete
-            </button>
-          </td>
-        </tr>
-      `).join('');
+            </td>
+            <td class="px-4 py-3 font-mono text-[11px] text-zinc-300">@${{safeUsername}}</td>
+            <td class="px-4 py-3">
+              <span class="px-2 py-0.5 rounded text-[10px] font-medium border ${{providerCls}}">${{providerLabel}}</span>
+            </td>
+            <td class="px-4 py-3">
+              <div class="flex items-center gap-1">
+                ${{u.is_superuser ? '<span class="px-1.5 py-0.5 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/20 font-medium">Superuser</span>' : ''}}
+                ${{u.is_staff ? '<span class="px-1.5 py-0.5 rounded text-[10px] bg-zinc-800 text-zinc-200 border border-surface-borderStrong font-medium">Staff</span>' : ''}}
+                ${{!u.is_staff && !u.is_superuser ? '<span class="text-zinc-500 text-[11px]">Member</span>' : ''}}
+              </div>
+            </td>
+            <td class="px-4 py-3">
+              <span class="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium ${{u.is_active ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' : 'bg-rose-500/10 text-rose-400 border border-rose-500/20'}}">
+                <span class="w-1.5 h-1.5 rounded-full ${{u.is_active ? 'bg-emerald-400' : 'bg-rose-400'}}"></span>
+                <span>${{u.is_active ? 'Active' : 'Disabled'}}</span>
+              </span>
+            </td>
+            <td class="px-4 py-3 text-[11px] text-zinc-400 tabular-nums whitespace-nowrap">
+              ${{escapeHtml(u.created_at ? u.created_at.split('T')[0] : '—')}}
+            </td>
+            <td class="px-4 py-3 text-right whitespace-nowrap space-x-1">
+              <button type="button" data-user-action="edit" data-id="${{safeId}}" class="px-2.5 py-1 rounded-md border border-surface-border bg-surface-subtle hover:bg-surface-hover text-zinc-200 text-[11px] font-medium transition">
+                Edit
+              </button>
+              <button type="button" data-user-action="delete" data-id="${{safeId}}" data-email="${{safeEmail}}" class="px-2.5 py-1 rounded-md bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/25 text-[11px] font-medium transition">
+                Delete
+              </button>
+            </td>
+          </tr>
+        `;
+      }}).join('');
     }}
+
+    document.getElementById('users-table-body').addEventListener('click', (e) => {{
+      const btn = e.target.closest('button[data-user-action]');
+      if (!btn) return;
+      const id = btn.dataset.id;
+      if (btn.dataset.userAction === 'edit') {{
+        openEditModal(id);
+      }} else if (btn.dataset.userAction === 'delete') {{
+        const email = btn.dataset.email || 'this user';
+        openConfirmModal(
+          'Delete user account',
+          `Permanently delete ${{email}}? This cascades through PostgreSQL and removes all associated graph memories.`,
+          'Delete Account',
+          () => deleteUser(id)
+        );
+      }}
+    }});
 
     function handleSearch() {{
       clearTimeout(searchTimeout);
       searchTimeout = setTimeout(loadUsers, 250);
     }}
 
+    function openCreateUserModal() {{
+      document.getElementById('create-user-form').reset();
+      document.getElementById('create-verified').checked = true;
+      document.getElementById('create-user-modal').classList.remove('hidden');
+    }}
+
+    function closeCreateUserModal() {{
+      document.getElementById('create-user-modal').classList.add('hidden');
+    }}
+
+    async function submitCreateUser(e) {{
+      e.preventDefault();
+      const payload = {{
+        email: document.getElementById('create-email').value.trim(),
+        password: document.getElementById('create-password').value,
+        name: document.getElementById('create-name').value.trim(),
+        username: document.getElementById('create-username').value.trim(),
+        auth_provider: 'local',
+        verified_email: document.getElementById('create-verified').checked,
+        is_staff: document.getElementById('create-staff').checked,
+        is_active: true,
+      }};
+      try {{
+        const res = await fetch('/api/auth/admin/users/', {{
+          method: 'POST',
+          headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': consoleCsrfToken }},
+          body: JSON.stringify(payload),
+        }});
+        const data = await res.json().catch(() => ({{}}));
+        if (!res.ok) {{
+          showToast('Create failed: ' + (data.error || JSON.stringify(data)), 'error');
+          return;
+        }}
+        closeCreateUserModal();
+        showToast('User account created.', 'success');
+        loadUsers();
+      }} catch (err) {{
+        showToast('Network error: ' + err.message, 'error');
+      }}
+    }}
+
     function openEditModal(userId) {{
       const user = currentUsers.find(u => u.id === userId);
       if (!user) return;
-
       document.getElementById('edit-user-id').value = user.id;
       document.getElementById('edit-email').value = user.email || '';
       document.getElementById('edit-name').value = user.name || '';
@@ -856,7 +1679,6 @@ class AdminConsoleWebView(View):
       document.getElementById('edit-verified-email').checked = !!user.verified_email;
       document.getElementById('edit-is-staff').checked = !!user.is_staff;
       document.getElementById('edit-is-superuser').checked = !!user.is_superuser;
-
       document.getElementById('edit-user-modal').classList.remove('hidden');
     }}
 
@@ -879,49 +1701,55 @@ class AdminConsoleWebView(View):
       }};
 
       try {{
-        const res = await fetch(`/api/auth/admin/users/${{userId}}/`, {{
+        const res = await fetch(`/api/auth/admin/users/${{encodeURIComponent(userId)}}/`, {{
           method: 'PATCH',
-          headers: {{
-            'Content-Type': 'application/json',
-            'X-CSRFToken': consoleCsrfToken,
-          }},
+          headers: {{ 'Content-Type': 'application/json', 'X-CSRFToken': consoleCsrfToken }},
           body: JSON.stringify(payload),
         }});
         if (!res.ok) {{
-          const err = await res.json();
-          alert('Error: ' + JSON.stringify(err));
+          const err = await res.json().catch(() => ({{}}));
+          showToast('Save failed: ' + JSON.stringify(err), 'error');
           return;
         }}
         closeEditModal();
+        showToast('User updated.', 'success');
         loadUsers();
       }} catch (err) {{
-        alert('Network error: ' + err.message);
+        showToast('Network error: ' + err.message, 'error');
       }}
     }}
 
-    async function confirmDeleteUser(userId, email) {{
-      if (!confirm(`Are you sure you want to permanently delete ${{email}}?\\n\\nThis cascades through PostgreSQL and removes all associated memory nodes.`)) {{
-        return;
-      }}
-
+    async function deleteUser(userId) {{
       try {{
-        const res = await fetch(`/api/auth/admin/users/${{userId}}/`, {{
+        const res = await fetch(`/api/auth/admin/users/${{encodeURIComponent(userId)}}/`, {{
           method: 'DELETE',
-          headers: {{
-            'X-CSRFToken': consoleCsrfToken,
-          }}
+          headers: {{ 'X-CSRFToken': consoleCsrfToken }}
         }});
         if (!res.ok) throw new Error(`HTTP ${{res.status}}`);
+        showToast('User deleted.', 'success');
         loadUsers();
       }} catch (err) {{
-        alert('Delete failed: ' + err.message);
+        showToast('Delete failed: ' + err.message, 'error');
       }}
     }}
 
-    // Initial load
-    document.addEventListener('DOMContentLoaded', loadUsers);
+    window.addEventListener('scroll', hideChartTooltip, {{ passive: true }});
+    document.addEventListener('DOMContentLoaded', () => {{
+      const initialHash = (location.hash || '').replace('#', '').toLowerCase();
+      if (['users', 'reports', 'llm'].includes(initialHash)) {{
+        switchTab(initialHash, false);
+      }} else {{
+        loadUsers();
+      }}
+    }});
+    document.addEventListener('visibilitychange', () => {{
+      if (document.visibilityState !== 'visible') return;
+      if (activeTab === 'llm') loadLLMUsage();
+      else if (activeTab === 'reports') loadReports();
+      else loadUsers();
+    }});
     setInterval(() => {{
-      if (!document.getElementById('tab-llm').classList.contains('hidden')) loadLLMUsage();
+      if (document.visibilityState === 'visible' && activeTab === 'llm') loadLLMUsage();
     }}, 30000);
   </script>
 </body>
