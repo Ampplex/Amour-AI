@@ -404,6 +404,10 @@ class AdminConsoleDashboardRenderTests(TestCase):
         self.assertIn('id="tab-count-llm">1<', html)
         for chart_id in ("llm-hourly-chart", "llm-outcome-chart", "llm-daily-chart", "llm-model-chart", "llm-sync-status"):
             self.assertIn(f'id="{chart_id}"', html)
+        self.assertIn("Manual refresh only", html)
+        self.assertNotIn("Auto-refreshes every 30s", html)
+        self.assertNotIn("setInterval(", html)
+        self.assertNotIn("visibilitychange", html)
         non_ascii = {ch for ch in html if ord(ch) > 127}
         self.assertTrue(non_ascii.issubset({"·", "—"}), f"Unexpected non-ASCII chars: {non_ascii}")
 

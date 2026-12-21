@@ -582,7 +582,7 @@ class AdminConsoleWebView(View):
       <div class="rounded-xl border border-surface-border bg-surface-panel p-4 overflow-x-auto">
         <div class="flex items-center justify-between mb-3">
           <h3 class="text-xs font-semibold text-white">Recent attempts · 24h (latest 30)</h3>
-          <span class="text-[10px] text-zinc-500">Auto-refreshes every 30s</span>
+          <span class="text-[10px] text-zinc-500">Manual refresh only</span>
         </div>
         <table class="w-full text-left text-xs text-zinc-300">
           <thead class="text-[11px] font-medium text-zinc-500 border-b border-surface-border">
@@ -710,6 +710,7 @@ class AdminConsoleWebView(View):
     let currentUsers = [];
     let currentReports = [];
     let activeTab = 'users';
+    const loadedTabs = {{ users: false, reports: false, llm: false }};
     let llmRequestSeq = 0;
     let lastLLMData = null;
     let hourlyChartMode = 'requests';
@@ -1195,9 +1196,9 @@ class AdminConsoleWebView(View):
       if (updateHash && location.hash !== `#${{tab}}`) {{
         history.replaceState(null, '', `#${{tab}}`);
       }}
-      if (tab === 'llm') loadLLMUsage();
-      if (tab === 'reports') loadReports();
-      if (tab === 'users') loadUsers();
+      if (tab === 'llm' && !loadedTabs.llm) loadLLMUsage();
+      if (tab === 'reports' && !loadedTabs.reports) loadReports();
+      if (tab === 'users' && !loadedTabs.users) loadUsers();
     }}
 
     function handleReportSearch() {{
@@ -1220,6 +1221,7 @@ class AdminConsoleWebView(View):
         const res = await fetch(url, {{ cache: 'no-store', credentials: 'same-origin' }});
         if (!res.ok) throw new Error(res.status === 403 ? 'Session expired (reload to sign in)' : `HTTP ${{res.status}}`);
         const data = await res.json();
+        loadedTabs.reports = true;
         currentReports = data.reports || [];
         renderReports(currentReports);
         if (data.stats) {{
@@ -1384,6 +1386,7 @@ class AdminConsoleWebView(View):
         }}
         const data = await response.json();
         if (seq !== llmRequestSeq) return;
+        loadedTabs.llm = true;
 
         if (errorBanner) errorBanner.classList.add('hidden');
         const summary = data.summary || {{}};
@@ -1506,6 +1509,7 @@ class AdminConsoleWebView(View):
         const res = await fetch(url, {{ cache: 'no-store', credentials: 'same-origin' }});
         if (!res.ok) throw new Error(res.status === 403 ? 'Session expired (reload to sign in)' : `HTTP ${{res.status}}`);
         const data = await res.json();
+        loadedTabs.users = true;
         currentUsers = data.users || [];
         renderUsers(currentUsers);
         if (data.stats) {{
@@ -1742,15 +1746,6 @@ class AdminConsoleWebView(View):
         loadUsers();
       }}
     }});
-    document.addEventListener('visibilitychange', () => {{
-      if (document.visibilityState !== 'visible') return;
-      if (activeTab === 'llm') loadLLMUsage();
-      else if (activeTab === 'reports') loadReports();
-      else loadUsers();
-    }});
-    setInterval(() => {{
-      if (document.visibilityState === 'visible' && activeTab === 'llm') loadLLMUsage();
-    }}, 30000);
   </script>
 </body>
 </html>"""
