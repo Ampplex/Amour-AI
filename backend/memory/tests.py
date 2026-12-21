@@ -812,3 +812,186 @@ class ConflictInitializationLifecycleTests(TestCase):
         mock_classify_initial.assert_called_once()
         persona.refresh_from_db()
         self.assertIsNone(persona.initial_conflict_stage)
+
+
+class PersonaTaggingTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user(
+            email="tag.tester@example.com",
+            name="Haeun",
+            password="testpassword123",
+        )
+
+    def test_seeded_tags_exist_and_aliases_normalize(self):
+        from memory.models import Tag
+        from memory.tag_service import slugify_tag
+
+        self.assertTrue(Tag.objects.filter(slug="dark-romance", is_active=True).exists())
+        self.assertTrue(Tag.objects.filter(slug="slow-burn", is_active=True).exists())
+        self.assertTrue(Tag.objects.filter(slug="cold-softy", is_active=True).exists())
+        self.assertEqual(slugify_tag("SlowBurn"), "slow-burn")
+        self.assertEqual(slugify_tag("darkromance"), "dark-romance")
+        self.assertEqual(slugify_tag("arranged husband"), "arranged-marriage")
+        self.assertEqual(slugify_tag("ex-husband"), "ex-partner")
+
+    def test_assign_tags_whitelists_active_queues_suggestions_and_preserves_manual(self):
+        from memory.models import Persona, PersonaTag, Tag
+        from memory.tag_service import assign_tags_to_persona
+
+        persona = Persona.objects.create(
+            creator=self.user,
+            name="Damon",
+            tagline="Ruthless syndicate heir",
+            memory_prompt="He runs the underground empire and hides a dark secret.",
+            greeting="Stay behind me if you want to live.",
+            visibility="public",
+            is_community=True,
+        )
+        # Seed a manual override tag that auto-tagging MUST preserve
+        manual_tag = Tag.objects.get(slug="drama")
+        PersonaTag.objects.create(persona=persona, tag=manual_tag, source="manual", is_primary=True)
+
+        fake_llm = lambda _msgs, **_kw: json.dumps({
+            "tags": ["darkromance", "mafia", "hallucinated-tag"],
+            "suggested_tags": ["bodyguard", "spicy", "mafia", "single dad"],
+        })
+        res = assign_tags_to_persona(persona, llm_fn=fake_llm)
+        self.assertEqual(res["status"], "updated")
+        self.assertEqual(res["tags"], ["dark-romance", "mafia"])
+        self.assertEqual(res["suggested_tags"], ["bodyguard", "single-dad"])
+
+        # Manual tag preserved as primary; auto tags added without duplicating
+        self.assertTrue(PersonaTag.objects.filter(persona=persona, tag=manual_tag, source="manual", is_primary=True).exists())
+        self.assertTrue(PersonaTag.objects.filter(persona=persona, tag__slug="dark-romance", source="auto", is_primary=False).exists())
+        self.assertTrue(PersonaTag.objects.filter(persona=persona, tag__slug="mafia", source="auto", is_primary=False).exists())
+        self.assertFalse(Tag.objects.filter(slug="hallucinated-tag").exists())
+
+        # Suggested tags stored silently with is_active=False and in search_keywords
+        bodyguard = Tag.objects.get(slug="bodyguard")
+        self.assertFalse(bodyguard.is_active)
+        self.assertEqual(bodyguard.suggestion_count, 1)
+        persona.refresh_from_db()
+        self.assertEqual(persona.search_keywords, ["bodyguard", "single-dad"])
+
+        # Calling again bumps suggestion_count without activating
+        assign_tags_to_persona(persona, llm_fn=fake_llm)
+        bodyguard.refresh_from_db()
+        self.assertFalse(bodyguard.is_active)
+        self.assertEqual(bodyguard.suggestion_count, 2)
+
+    def test_sparse_persona_skips_bedrock_and_transient_error_preserves_existing_tags(self):
+        from memory.models import Persona, PersonaTag, Tag
+        from memory.tag_service import assign_tags_to_persona
+
+        sparse = Persona.objects.create(creator=self.user, name="Luna", tagline="Second")
+        res = assign_tags_to_persona(
+            sparse,
+            llm_fn=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not call")),
+        )
+        self.assertEqual(res["status"], "skipped_empty")
+        self.assertEqual(PersonaTag.objects.filter(persona=sparse).count(), 0)
+
+        rich = Persona.objects.create(
+            creator=self.user,
+            name="Elijah",
+            memory_prompt="Brooding but quietly kind.",
+            greeting="I offer you my jacket.",
+        )
+        tag = Tag.objects.get(slug="cold-softy")
+        PersonaTag.objects.create(persona=rich, tag=tag, source="auto", is_primary=True)
+
+        err_res = assign_tags_to_persona(
+            rich,
+            llm_fn=lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("ThrottlingException")),
+        )
+        self.assertEqual(err_res["status"], "transient_error")
+        self.assertTrue(PersonaTag.objects.filter(persona=rich, tag=tag).exists())
+
+    def test_tags_endpoint_hides_private_only_and_inactive_tags_and_filters_feed(self):
+        from memory.models import Persona, PersonaTag, Tag
+
+        pub_p = Persona.objects.create(
+            creator=self.user,
+            name="Viktor",
+            visibility="public",
+            is_community=True,
+            memory_prompt="Mafia boss.",
+            greeting="Sit down.",
+        )
+        priv_p = Persona.objects.create(
+            creator=self.user,
+            name="Secret",
+            visibility="private",
+            is_community=False,
+            memory_prompt="Soldier.",
+            greeting="Attention.",
+        )
+        mafia = Tag.objects.get(slug="mafia")
+        military = Tag.objects.get(slug="military")
+        pending = Tag.objects.create(slug="vampire", label="Vampire", is_active=False)
+
+        PersonaTag.objects.create(persona=pub_p, tag=mafia, source="auto", is_primary=True)
+        PersonaTag.objects.create(persona=pub_p, tag=pending, source="auto", is_primary=False)
+        PersonaTag.objects.create(persona=priv_p, tag=military, source="auto", is_primary=True)
+
+        tags_res = self.client.get("/api/memory/tags/")
+        self.assertEqual(tags_res.status_code, 200)
+        slugs = [t["slug"] for t in tags_res.json()["results"]]
+        self.assertEqual(slugs, ["mafia"])  # private-only 'military' and inactive 'vampire' hidden
+
+        feed_res = self.client.get("/api/memory/personas/?visibility=public&tag=mafia&page=1&page_size=10")
+        self.assertEqual(feed_res.status_code, 200)
+        results = feed_res.json()["results"]
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["name"], "Viktor")
+        self.assertEqual([t["slug"] for t in results[0]["tags"]], ["mafia"])
+
+        empty_res = self.client.get("/api/memory/personas/?visibility=public&tag=military&page=1&page_size=10")
+        self.assertEqual(empty_res.status_code, 200)
+        self.assertEqual(len(empty_res.json()["results"]), 0)
+
+    @patch("memory.tag_service.assign_tags_to_persona")
+    def test_persona_create_and_edit_invoke_auto_tagging_safely(self, mock_assign):
+        res = self.client.post(
+            "/api/memory/personas/",
+            data=json.dumps({
+                "name": "Rin",
+                "tagline": "Midnight artist",
+                "memory_prompt": "Paints under streetlights.",
+                "greeting": "I hold up my brush.",
+                "visibility": "public",
+                "user_id": str(self.user.id),
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 201)
+        mock_assign.assert_called_once()
+        mock_assign.reset_mock()
+
+        # Editing only image_url should NOT re-run auto-tagging
+        pid = res.json()["id"]
+        img_res = self.client.patch(
+            f"/api/memory/personas/{pid}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "is_public_edit": True,
+                "image_url": "https://example.com/rin.jpg",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(img_res.status_code, 200)
+        mock_assign.assert_not_called()
+
+        # Editing tagline re-runs auto-tagging
+        tag_res = self.client.patch(
+            f"/api/memory/personas/{pid}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "is_public_edit": True,
+                "tagline": "Mafia boss in disguise",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(tag_res.status_code, 200)
+        mock_assign.assert_called_once()

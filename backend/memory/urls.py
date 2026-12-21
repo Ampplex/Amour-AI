@@ -16,6 +16,7 @@ from .views import (
     MemoryKeyBackupView,
     UserConversationsListView,
     ContentReportView,
+    PersonaTagListView,
 )
 
 urlpatterns = [
@@ -30,6 +31,7 @@ urlpatterns = [
     path("upload-image/", BotImageUploadView.as_view(), name="bot-upload-image"),
     path("generate-persona/", GenerateAvatarPersonaView.as_view(), name="generate-avatar-persona"),
     path("personas/", PersonaListCreateView.as_view(), name="persona-list-create"),
+    path("tags/", PersonaTagListView.as_view(), name="persona-tag-list"),
     path("personas/<uuid:persona_id>/", PersonaDetailView.as_view(), name="persona-detail"),
     path("personas/<uuid:persona_id>/like/", PersonaLikeToggleView.as_view(), name="persona-like"),
     path("publishers/<str:handle>/follow/", PublisherFollowToggleView.as_view(), name="publisher-follow"),

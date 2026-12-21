@@ -1,6 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_CONFIG } from '../constants/authConfig';
-import { PersonaItem } from './personaService';
+import { PersonaItem, PersonaTag } from './personaService';
+
+export interface FeedTagItem extends PersonaTag {
+  id?: string;
+  count?: number;
+}
 
 export interface FeedPersonaItem extends PersonaItem {
   likes_count: number;
@@ -23,6 +28,7 @@ export interface PaginatedFeedResponse {
 const LIKED_STORAGE_KEY = '@amour_liked_persona_ids';
 const FOLLOWED_STORAGE_KEY = '@amour_followed_publishers';
 const FEED_CACHE_KEY = '@amour_feed_cache_window_v4';
+const FEED_TAGS_CACHE_KEY = '@amour_feed_tags_v1';
 const OLD_FEED_CACHE_KEY = '@amour_feed_cache_window';
 const ANON_DEVICE_ID_KEY = '@amour_anon_device_id';
 
@@ -238,25 +244,72 @@ export function patchFeedCachePersona(
 }
 
 /**
- * Fetch a page of public community personas with pagination.
+ * Instantly returns cached discovery tags for 0ms Frame-1 render.
+ */
+export async function getCachedFeedTags(): Promise<FeedTagItem[] | null> {
+  try {
+    const raw = await AsyncStorage.getItem(FEED_TAGS_CACHE_KEY);
+    if (raw) {
+      const parsed: FeedTagItem[] = JSON.parse(raw);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Fetch public community persona discovery tags sorted by popularity.
+ */
+export async function fetchFeedTags(): Promise<FeedTagItem[]> {
+  try {
+    const res = await tryServerFetch('/memory/tags/');
+    if (res && res.ok) {
+      const data = await res.json();
+      const raw: any[] = Array.isArray(data) ? data : data.results || [];
+      const items: FeedTagItem[] = raw
+        .filter((t) => t && typeof t.slug === 'string' && typeof t.name === 'string')
+        .map((t) => ({
+          id: t.id,
+          slug: t.slug,
+          name: t.name,
+          count: typeof t.count === 'number' ? t.count : undefined,
+        }));
+      AsyncStorage.setItem(FEED_TAGS_CACHE_KEY, JSON.stringify(items)).catch(() => {});
+      return items;
+    }
+  } catch (err) {
+    console.warn('[FeedService] fetchFeedTags error:', err);
+  }
+  const cached = await getCachedFeedTags();
+  return cached || [];
+}
+
+/**
+ * Fetch a page of public community personas with pagination and optional tag filter.
  */
 export async function fetchFeedPage(
   page: number = 1,
   pageSize: number = 4,
   forceRefresh: boolean = false,
-  userId?: string
+  userId?: string,
+  tagSlug?: string
 ): Promise<PaginatedFeedResponse> {
-  if (forceRefresh) {
+  const normalizedTag = tagSlug && tagSlug !== 'all' ? tagSlug.trim().toLowerCase() : '';
+  const isUnfiltered = !normalizedTag;
+
+  if (forceRefresh && isUnfiltered) {
     inMemoryPageCache.clear();
     AsyncStorage.removeItem(FEED_CACHE_KEY).catch(() => {});
     AsyncStorage.removeItem(OLD_FEED_CACHE_KEY).catch(() => {});
   }
 
+  const tagQuery = normalizedTag ? `&tag=${encodeURIComponent(normalizedTag)}` : '';
+
   // Fetch interactions and personas concurrently in parallel for 2x faster load times
   const [interactionsResult, personasRes] = await Promise.all([
     syncUserInteractions(userId),
     tryServerFetch(
-      `/memory/personas/?visibility=public&page=${page}&page_size=${pageSize}`
+      `/memory/personas/?visibility=public&page=${page}&page_size=${pageSize}${tagQuery}`
     ),
   ]);
 
@@ -297,6 +350,9 @@ export async function fetchFeedPage(
         publisher_name: p.publisher_name || p.creator_name || 'Creator',
         publisher_handle: p.publisher_handle || `@${(p.publisher_name || 'creator').toLowerCase().replace(/\s+/g, '_')}`,
         publisher_avatar: p.publisher_avatar || '',
+        tags: Array.isArray(p.tags)
+          ? p.tags.filter((t: any) => t && typeof t.slug === 'string' && typeof t.name === 'string')
+          : [],
         creator_name: p.creator_name || 'Anonymous',
         created_at: p.created_at,
         updated_at: p.updated_at,
@@ -304,11 +360,12 @@ export async function fetchFeedPage(
         is_following: isFollowingHandle(p.publisher_handle, p.publisher_name),
       }));
 
-      inMemoryPageCache.set(page, items);
-
-      // Save page 1 in AsyncStorage for instant offline/initial cold start
-      if (page === 1) {
-        AsyncStorage.setItem(FEED_CACHE_KEY, JSON.stringify(items)).catch(() => {});
+      if (isUnfiltered) {
+        inMemoryPageCache.set(page, items);
+        // Save page 1 in AsyncStorage for instant offline/initial cold start
+        if (page === 1) {
+          AsyncStorage.setItem(FEED_CACHE_KEY, JSON.stringify(items)).catch(() => {});
+        }
       }
 
       return {
@@ -323,8 +380,8 @@ export async function fetchFeedPage(
     console.warn('[FeedService] Fetch error:', err);
   }
 
-  // Fallback to local cache on cold start network delay
-  if (page === 1) {
+  // Fallback to local cache on cold start network delay (only for unfiltered main feed)
+  if (page === 1 && isUnfiltered) {
     try {
       const cached = await AsyncStorage.getItem(FEED_CACHE_KEY);
       if (cached) {

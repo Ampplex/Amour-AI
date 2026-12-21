@@ -1422,13 +1422,24 @@ class PersonaListCreateView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
-        from .models import Persona
+        from django.db.models import Prefetch
+        from .models import Persona, PersonaTag
         from .serializers import PersonaSerializer
 
         scope = request.query_params.get("scope")
         creator_id = request.query_params.get("creator_id") or request.query_params.get("user_id")
         visibility = request.query_params.get("visibility")
-        queryset = Persona.objects.select_related("creator").all().order_by("-created_at")
+        tag_slug = (request.query_params.get("tag") or "").strip().lower()
+        active_persona_tags = Prefetch(
+            "persona_tags",
+            queryset=PersonaTag.objects.filter(tag__is_active=True).select_related("tag"),
+        )
+        queryset = (
+            Persona.objects.select_related("creator")
+            .prefetch_related(active_persona_tags)
+            .all()
+            .order_by("-created_at")
+        )
 
         if creator_id:
             queryset = queryset.filter(creator_id=creator_id)
@@ -1440,6 +1451,12 @@ class PersonaListCreateView(APIView):
 
         if visibility in ["public", "private"]:
             queryset = queryset.filter(visibility=visibility)
+
+        if tag_slug and tag_slug != "all":
+            queryset = queryset.filter(
+                persona_tags__tag__slug=tag_slug,
+                persona_tags__tag__is_active=True,
+            ).distinct()
 
         page_param = request.query_params.get("page")
         if page_param is not None:
@@ -1545,8 +1562,61 @@ class PersonaListCreateView(APIView):
                 updated_fields.append("is_community")
             if updated_fields:
                 persona.save(update_fields=updated_fields)
+            try:
+                from .tag_service import assign_tags_to_persona
+                assign_tags_to_persona(persona)
+            except Exception as exc:
+                logger.warning("Auto-tagging failed on create for persona id=%s: %s", persona.id, exc)
             return Response(PersonaSerializer(persona).data, status=status.HTTP_201_CREATED)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+
+class PersonaTagListView(APIView):
+    """
+    Lists active canonical Tags sorted by public persona count for home feed discovery chips.
+    Private-only tags are hidden from default public chips so users never tap an empty filter.
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        from django.db.models import Count, Q
+        from .models import Tag
+
+        scope = (request.query_params.get("scope") or "public").strip().lower()
+        if scope == "all":
+            tags = (
+                Tag.objects.filter(is_active=True)
+                .annotate(count=Count("tagged_personas__persona", distinct=True))
+                .order_by("-count", "label")
+            )
+        else:
+            tags = (
+                Tag.objects.filter(is_active=True)
+                .annotate(
+                    count=Count(
+                        "tagged_personas__persona",
+                        filter=Q(tagged_personas__persona__visibility="public"),
+                        distinct=True,
+                    )
+                )
+                .filter(count__gt=0)
+                .order_by("-count", "label")
+            )
+        return Response(
+            {
+                "results": [
+                    {
+                        "id": str(tag.id),
+                        "slug": tag.slug,
+                        "name": tag.label,
+                        "category": tag.category,
+                        "count": tag.count,
+                    }
+                    for tag in tags
+                ]
+            },
+            status=status.HTTP_200_OK,
+        )
 
 
 class PersonaLikeToggleView(APIView):
@@ -1842,6 +1912,8 @@ class PersonaDetailView(APIView):
             raw_image_url = str(patch_data.get("image_url") or "")
             if raw_image_url.startswith("file://") or raw_image_url.startswith("content://"):
                 patch_data.pop("image_url", None)
+            prev_name = persona.name
+            prev_tagline = persona.tagline
             prev_memory_prompt = persona.memory_prompt
             prev_greeting = persona.greeting
             explicit_initial_stage = "initial_conflict_stage" in patch_data
@@ -1865,6 +1937,18 @@ class PersonaDetailView(APIView):
                     update_extra_fields.append("initial_conflict_stage")
                 if update_extra_fields:
                     updated_persona.save(update_fields=update_extra_fields)
+
+                if (
+                    updated_persona.name != prev_name
+                    or updated_persona.tagline != prev_tagline
+                    or updated_persona.memory_prompt != prev_memory_prompt
+                    or updated_persona.greeting != prev_greeting
+                ):
+                    try:
+                        from .tag_service import assign_tags_to_persona
+                        assign_tags_to_persona(updated_persona)
+                    except Exception as exc:
+                        logger.warning("Auto-tagging failed on public patch for persona id=%s: %s", updated_persona.id, exc)
 
                 memory_prompt = request.data.get("memory_prompt")
                 greeting = request.data.get("greeting")
@@ -1950,6 +2034,8 @@ class PersonaDetailView(APIView):
         raw_image_url = str(patch_data.get("image_url") or "")
         if raw_image_url.startswith("file://") or raw_image_url.startswith("content://"):
             patch_data.pop("image_url", None)
+        prev_name = persona.name
+        prev_tagline = persona.tagline
         prev_memory_prompt = persona.memory_prompt
         prev_greeting = persona.greeting
         explicit_initial_stage = "initial_conflict_stage" in patch_data
@@ -1973,6 +2059,18 @@ class PersonaDetailView(APIView):
                 update_extra_fields.append("initial_conflict_stage")
             if update_extra_fields:
                 updated_persona.save(update_fields=update_extra_fields)
+
+            if (
+                updated_persona.name != prev_name
+                or updated_persona.tagline != prev_tagline
+                or updated_persona.memory_prompt != prev_memory_prompt
+                or updated_persona.greeting != prev_greeting
+            ):
+                try:
+                    from .tag_service import assign_tags_to_persona
+                    assign_tags_to_persona(updated_persona)
+                except Exception as exc:
+                    logger.warning("Auto-tagging failed on private patch for persona id=%s: %s", updated_persona.id, exc)
 
             memory_prompt = request.data.get("memory_prompt")
             greeting = request.data.get("greeting")

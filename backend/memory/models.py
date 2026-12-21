@@ -2,6 +2,36 @@ import uuid
 from django.db import models
 from django.conf import settings
 
+class Tag(models.Model):
+    """
+    Canonical persona discovery tag.
+    Active tags (`is_active=True`) are curated filter chips shown on the home feed.
+    Inactive tags (`is_active=False`) are hidden LLM-suggested candidates queued for review.
+    """
+    CATEGORY_CHOICES = (
+        ("genre", "Genre / Mood"),
+        ("trope", "Trope / Dynamic"),
+        ("role", "Role / Archetype"),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    slug = models.SlugField(max_length=48, unique=True, db_index=True)
+    label = models.CharField(max_length=40)
+    category = models.CharField(max_length=20, choices=CATEGORY_CHOICES, default="trope", db_index=True)
+    description = models.CharField(max_length=160, blank=True, default="")
+    is_active = models.BooleanField(default=True, db_index=True)
+    suggestion_count = models.IntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["label"]
+
+    def __str__(self):
+        status = "active" if self.is_active else "pending"
+        return f"{self.label} ({self.slug}, {status})"
+
+
 class Persona(models.Model):
     """
     Persona model stored in PostgreSQL (Neon).
@@ -43,6 +73,7 @@ class Persona(models.Model):
     publisher_name = models.CharField(max_length=120, blank=True, default="Amour Creator")
     publisher_handle = models.CharField(max_length=120, blank=True, default="@creator")
     publisher_avatar = models.TextField(blank=True, default="")
+    search_keywords = models.JSONField(default=list, blank=True)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -51,6 +82,31 @@ class Persona(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.visibility})"
+
+
+class PersonaTag(models.Model):
+    """
+    Join table connecting a Persona to a canonical Tag with provenance (`auto` vs `manual`)
+    so re-running LLM tagging never overwrites manually curated admin tags.
+    """
+    SOURCE_CHOICES = (
+        ("auto", "Auto"),
+        ("manual", "Manual"),
+    )
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    persona = models.ForeignKey(Persona, on_delete=models.CASCADE, related_name="persona_tags")
+    tag = models.ForeignKey(Tag, on_delete=models.CASCADE, related_name="tagged_personas")
+    source = models.CharField(max_length=10, choices=SOURCE_CHOICES, default="auto", db_index=True)
+    is_primary = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ("persona", "tag")
+        ordering = ["-is_primary", "tag__label"]
+
+    def __str__(self):
+        return f"{self.persona.name} -> {self.tag.slug} ({self.source})"
 
 
 class PersonaLike(models.Model):

@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import Persona, PersonaChatMessage
+from .models import Persona, PersonaChatMessage, PersonaTag, Tag
 
 
 class PersonaChatMessageSerializer(serializers.ModelSerializer):
@@ -27,10 +27,21 @@ class PersonaChatMessageSerializer(serializers.ModelSerializer):
         ]
 
 
+class PersonaTagSerializer(serializers.ModelSerializer):
+    slug = serializers.CharField(source="tag.slug", read_only=True)
+    name = serializers.CharField(source="tag.label", read_only=True)
+    category = serializers.CharField(source="tag.category", read_only=True)
+
+    class Meta:
+        model = PersonaTag
+        fields = ["slug", "name", "category", "is_primary"]
+
+
 class PersonaSerializer(serializers.ModelSerializer):
     creator_name = serializers.CharField(source="creator.name", read_only=True, default="Anonymous")
     creator_id = serializers.CharField(source="creator.id", read_only=True, default=None)
     creator_username = serializers.CharField(source="creator.username", read_only=True, default=None)
+    tags = serializers.SerializerMethodField()
 
     class Meta:
         model = Persona
@@ -51,6 +62,7 @@ class PersonaSerializer(serializers.ModelSerializer):
             "publisher_name",
             "publisher_handle",
             "publisher_avatar",
+            "tags",
             "creator_name",
             "creator_id",
             "creator_username",
@@ -58,6 +70,16 @@ class PersonaSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def get_tags(self, instance):
+        # Use prefetched persona_tags when available to avoid N+1 queries
+        prefetched = getattr(instance, "_prefetched_objects_cache", {}).get("persona_tags")
+        items = (
+            [pt for pt in prefetched if pt.tag.is_active]
+            if prefetched is not None
+            else list(instance.persona_tags.filter(tag__is_active=True).select_related("tag"))
+        )
+        return PersonaTagSerializer(items, many=True).data
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

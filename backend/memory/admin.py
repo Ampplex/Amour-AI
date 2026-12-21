@@ -1,6 +1,8 @@
 from django.contrib import admin
 from .models import (
     Persona,
+    Tag,
+    PersonaTag,
     PersonaLike,
     PublisherFollow,
     PersonaChatMessage,
@@ -8,6 +10,31 @@ from .models import (
     UserMemoryKeyBackup,
     ContentReport,
 )
+
+
+@admin.register(Tag)
+class TagAdmin(admin.ModelAdmin):
+    list_display = ("label", "slug", "category", "is_active", "suggestion_count", "updated_at")
+    search_fields = ("label", "slug", "description")
+    list_filter = ("is_active", "category")
+    readonly_fields = ("id", "suggestion_count", "created_at", "updated_at")
+    ordering = ("-is_active", "-suggestion_count", "label")
+    actions = ("promote_to_active", "deactivate_tags")
+
+    @admin.action(description="Promote selected suggested tags to active filter chips")
+    def promote_to_active(self, request, queryset):
+        queryset.update(is_active=True)
+
+    @admin.action(description="Hide selected tags from active filter chips")
+    def deactivate_tags(self, request, queryset):
+        queryset.update(is_active=False)
+
+
+class PersonaTagInline(admin.TabularInline):
+    model = PersonaTag
+    extra = 1
+    autocomplete_fields = ("tag",)
+    fields = ("tag", "source", "is_primary")
 
 
 @admin.register(Persona)
@@ -26,13 +53,14 @@ class PersonaAdmin(admin.ModelAdmin):
     search_fields = ("name", "tagline", "publisher_name", "publisher_handle", "greeting", "memory_prompt")
     list_filter = ("visibility", "is_community", "initial_conflict_stage", "created_at")
     readonly_fields = ("id", "created_at", "updated_at")
+    inlines = (PersonaTagInline,)
     ordering = ("-created_at",)
     fieldsets = (
         ("Basic Info", {
             "fields": ("id", "name", "tagline", "age", "border_color", "image_url")
         }),
         ("Roleplay & Memory Prompts", {
-            "fields": ("greeting", "memory_prompt", "initial_conflict_stage")
+            "fields": ("greeting", "memory_prompt", "initial_conflict_stage", "search_keywords")
         }),
         ("Community & Stats", {
             "fields": ("visibility", "is_community", "creator", "publisher_name", "publisher_handle", "publisher_avatar", "likes_count", "chats_count")

@@ -1,6 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { API_CONFIG } from '../constants/authConfig';
 
+export interface PersonaTag {
+  slug: string;
+  name: string;
+}
+
 export interface PersonaItem {
   id: string;
   name: string;
@@ -17,6 +22,7 @@ export interface PersonaItem {
   publisher_name?: string;
   publisher_handle?: string;
   publisher_avatar?: string;
+  tags?: PersonaTag[];
   creator_name?: string;
   creator_id?: string;
   created_at: string;
