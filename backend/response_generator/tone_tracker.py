@@ -15,7 +15,7 @@ logger = logging.getLogger("amour.tone_tracker")
 VALID_TONES = {"default", "casual", "comfort", "mature"}
 _TONE_OUTPUT_PATTERN = re.compile(r"\b(default|casual|comfort|mature)\b", re.IGNORECASE)
 _CONFLICT_SHIFT_PATTERN = re.compile(r"\b(hold|soften|escalate)\b", re.IGNORECASE)
-_INITIAL_STAGE_PATTERN = re.compile(r"\b([02])\b")
+_INITIAL_STAGE_PATTERN = re.compile(r"\b(normal|estranged)\b", re.IGNORECASE)
 _REFUSAL_PATTERN = re.compile(
     r"\b(cannot|can't|unable to|apologize|sorry|as an ai|refuse|inappropriate|policy)\b",
     re.IGNORECASE,
@@ -193,14 +193,15 @@ def classify_initial_conflict_stage_with_bedrock(
     classify_fn=None,
 ) -> int | None:
     """
-    One-time Bedrock classifier to detect whether a persona starts in estrangement/conflict (2)
-    or a normal romantic/default dynamic (0).
-    Returns None on transient failure or unparseable output so callers avoid permanently caching a guess.
+    One-time Bedrock classifier to detect whether a persona starts in active, unresolved
+    estrangement/conflict (2 -> ESTRANGED) or a normal romantic/default dynamic (0 -> NORMAL).
+    Returns 0 when both memory_prompt and greeting are empty, or when output is refused/unparseable.
+    Returns None ONLY on transient Bedrock errors/throttling so callers avoid permanently caching 0.
     """
     clean_memory = (memory_prompt or "").strip()
     clean_greeting = (greeting or "").strip()
     clean_tagline = (persona_tagline or "").strip()
-    if not clean_memory and not clean_greeting and not clean_tagline:
+    if not clean_memory and not clean_greeting:
         return 0
 
     if classify_fn is None:
@@ -213,19 +214,24 @@ def classify_initial_conflict_stage_with_bedrock(
         parts.append(f"Backstory: {clean_memory[:1800]}")
     if clean_greeting:
         parts.append(f"Opening scene: {clean_greeting[:1000]}")
-    parts.append("Initial conflict stage (0 or 2):")
+    parts.append("Label (NORMAL or ESTRANGED):")
 
     prompt = [
         {
             "role": "system",
             "content": (
-                "You classify whether an AI companion roleplay persona starts in active, unresolved conflict/estrangement with the user.\n"
-                "Output ONLY a single digit: 0 or 2.\n"
-                "- 2: ONLY when the backstory or opening scene explicitly starts with active, unresolved divorce, estrangement, "
-                "separation, betrayal, deep resentment, cold hostility, or bitter conflict toward the user.\n"
-                "- 0: Everything else—romantic, affectionate, devoted, flirty, shy, playful teasing, grumpy-but-smitten bosses, "
-                "flirty rivals, resolved past drama, friendly, neutral, or sparse/ambiguous backstories.\n"
-                "When in doubt, output 0. Reply with ONLY '0' or '2'."
+                "You classify whether an AI companion roleplay persona starts in active, unresolved estrangement "
+                "or hostility toward the user.\n"
+                "Allowed labels (reply with EXACTLY one word): NORMAL, ESTRANGED.\n"
+                "- NORMAL: The default for almost all personas. Includes romantic, affectionate, devoted, flirty, "
+                "shy, neutral, or sparse/ambiguous backstories; arranged marriages where the character secretly cares, "
+                "smiles, or gets flustered; a partner apologizing, reassuring, or making up after a small disagreement; "
+                "intense, brooding, possessive, or vulnerable boyfriends/lovers; grumpy-but-smitten bosses; playful "
+                "teasing or flirty rivals; resolved past drama; and spicy, adult, or single-word taglines.\n"
+                "- ESTRANGED: ONLY when the backstory or opening scene explicitly places the character in active, "
+                "unresolved divorce, separation, betrayal, bitter hatred, cold resentment, or hostile conflict toward "
+                "the user, with NO affectionate or softening cues.\n"
+                "When in doubt, reply NORMAL. Output ONLY one word: NORMAL or ESTRANGED."
             ),
         },
         {
@@ -235,18 +241,19 @@ def classify_initial_conflict_stage_with_bedrock(
     ]
 
     try:
-        raw = classify_fn(prompt, max_tokens=6, temperature=0.0) or ""
+        raw = classify_fn(prompt, max_tokens=8, temperature=0.0) or ""
         cleaned = raw.strip()
         if not cleaned or _REFUSAL_PATTERN.search(cleaned):
-            logger.warning("Initial conflict classifier returned refused/empty output (%r).", raw[:120])
-            return None
+            logger.warning("Initial conflict classifier returned refused/empty output (%r); defaulting to 0.", raw[:120])
+            return 0
         match = _INITIAL_STAGE_PATTERN.search(cleaned)
         if match:
-            return int(match.group(1))
-        logger.warning("Initial conflict classifier returned unparseable output (%r).", raw[:120])
+            return 2 if match.group(1).lower() == "estranged" else 0
+        logger.warning("Initial conflict classifier returned unparseable output (%r); defaulting to 0.", raw[:120])
+        return 0
     except Exception as exc:
         logger.warning("Bedrock initial conflict classification failed: %s", exc)
-    return None
+        return None
 
 
 def classify_tone_and_conflict_with_bedrock(

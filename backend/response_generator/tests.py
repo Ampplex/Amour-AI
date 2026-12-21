@@ -358,35 +358,51 @@ class ToneTrackerParsingTests(SimpleTestCase):
         self.assertIsNot(c1, c3)
         self.assertEqual(mock_boto.call_count, 2)
 
-    def test_classify_initial_conflict_stage_parses_0_2_and_handles_failures(self):
+    def test_classify_initial_conflict_stage_parses_word_labels_and_handles_failures(self):
         self.assertEqual(
             classify_initial_conflict_stage_with_bedrock(
                 "Cold divorced ex-husband picking up his keys.",
-                classify_fn=lambda _msgs, **_kw: "2",
+                classify_fn=lambda _msgs, **_kw: "ESTRANGED",
             ),
             2,
         )
         self.assertEqual(
             classify_initial_conflict_stage_with_bedrock(
                 "Sweet childhood friend with a crush.",
-                classify_fn=lambda _msgs, **_kw: "0",
+                classify_fn=lambda _msgs, **_kw: "normal",
+            ),
+            0,
+        )
+        # Empty memory_prompt and greeting skip Bedrock even when a tagline exists (e.g. "Second" or "Pornstar")
+        self.assertEqual(
+            classify_initial_conflict_stage_with_bedrock(
+                "",
+                "",
+                "Second",
+                classify_fn=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not call")),
+            ),
+            0,
+        )
+        # Refused or unparseable outputs safely default to 0
+        self.assertEqual(
+            classify_initial_conflict_stage_with_bedrock(
+                "Divorced ex-husband.",
+                classify_fn=lambda _msgs, **_kw: "I cannot classify this.",
             ),
             0,
         )
         self.assertEqual(
-            classify_initial_conflict_stage_with_bedrock("", "", "", classify_fn=lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("should not call"))),
+            classify_initial_conflict_stage_with_bedrock(
+                "Divorced ex-husband.",
+                classify_fn=lambda _msgs, **_kw: "uncertain maybe",
+            ),
             0,
         )
+        # Transient error/throttle returns None so callers avoid permanently caching 0
         self.assertIsNone(
             classify_initial_conflict_stage_with_bedrock(
                 "Divorced ex-husband.",
                 classify_fn=lambda _msgs, **_kw: (_ for _ in ()).throw(RuntimeError("timeout")),
-            )
-        )
-        self.assertIsNone(
-            classify_initial_conflict_stage_with_bedrock(
-                "Divorced ex-husband.",
-                classify_fn=lambda _msgs, **_kw: "I cannot classify this.",
             )
         )
 
