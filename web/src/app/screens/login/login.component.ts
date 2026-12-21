@@ -359,7 +359,7 @@ export class LoginScreenComponent implements OnInit {
 
   handleGoogleMock(): void {
     // Authenticate demo/google session
-    this.authService.devSessionLogin('google.user@amour.ai', 'Google User');
+    this.authService.devSessionLogin('google.user@closi.online', 'Google User');
     this.router.navigate(['/tabs']);
   }
 

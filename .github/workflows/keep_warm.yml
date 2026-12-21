@@ -15,10 +15,11 @@ jobs:
     steps:
       - name: Ping Memory Status Endpoint
         run: |
-          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "https://amour-ai-v3e4.onrender.com/api/memory/status/")
-          echo "Pinged Render /api/memory/status/ - HTTP Status: $RESPONSE"
+          RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "https://api.closi.online/api/memory/status/")
+          echo "Pinged Closi API /api/memory/status/ - HTTP Status: $RESPONSE"
           if [ "$RESPONSE" -eq 200 ]; then
-            echo "Render backend is warm and healthy."
+            echo "Closi backend is warm and healthy."
           else
-            echo "Warning: Received HTTP $RESPONSE"
+            FALLBACK_RESPONSE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "https://amour-ai-v3e4.onrender.com/api/memory/status/")
+            echo "Pinged Render fallback /api/memory/status/ - HTTP Status: $FALLBACK_RESPONSE"
           fi

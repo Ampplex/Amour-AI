@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { API_CONFIG } from './config';
+import { fetchWithApiFallback } from './config';
 import { KeyService } from './key.service';
 import { AuthService } from './auth.service';
 
@@ -101,11 +101,11 @@ export class ChatService {
     const userKey = this.keyService.getOrCreateUserKey();
     const query = `persona_id=${encodeURIComponent(personaId)}&user_id=${encodeURIComponent(userId)}&page=${page}&page_size=${pageSize}&user_key=${encodeURIComponent(userKey)}`;
 
-    const url = `${API_CONFIG.baseUrl}/memory/chat/?${query}`;
+    const url = `/memory/chat/?${query}`;
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 20000);
-      const res = await fetch(url, {
+      const res = await fetchWithApiFallback(url, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',
@@ -138,12 +138,12 @@ export class ChatService {
     const clientMessageId = payload.client_message_id || this.generateUUID();
     const userKey = this.keyService.getOrCreateUserKey();
     const replyLength = payload.reply_length || this.authService.getReplyLengthPreference();
-    const url = `${API_CONFIG.baseUrl}/memory/chat/?user_key=${encodeURIComponent(userKey)}`;
+    const url = `/memory/chat/?user_key=${encodeURIComponent(userKey)}`;
 
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 60000);
-      const res = await fetch(url, {
+      const res = await fetchWithApiFallback(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -182,10 +182,10 @@ export class ChatService {
   ): Promise<{ success: boolean; deleted_id?: string; error?: string }> {
     const userKey = this.keyService.getOrCreateUserKey();
     const query = `message_id=${encodeURIComponent(messageId)}&user_id=${encodeURIComponent(userId)}&user_key=${encodeURIComponent(userKey)}`;
-    const url = `${API_CONFIG.baseUrl}/memory/chat/?${query}`;
+    const url = `/memory/chat/?${query}`;
 
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithApiFallback(url, {
         method: 'DELETE',
         headers: {
           'Content-Type': 'application/json',
@@ -220,10 +220,10 @@ export class ChatService {
     error?: string;
   }> {
     const userKey = this.keyService.getOrCreateUserKey();
-    const url = `${API_CONFIG.baseUrl}/memory/chat/?user_key=${encodeURIComponent(userKey)}`;
+    const url = `/memory/chat/?user_key=${encodeURIComponent(userKey)}`;
 
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithApiFallback(url, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',
@@ -258,10 +258,10 @@ export class ChatService {
     error?: string;
   }> {
     const userKey = this.keyService.getOrCreateUserKey();
-    const url = `${API_CONFIG.baseUrl}/memory/chat/?user_key=${encodeURIComponent(userKey)}`;
+    const url = `/memory/chat/?user_key=${encodeURIComponent(userKey)}`;
 
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithApiFallback(url, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',

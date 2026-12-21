@@ -59,6 +59,7 @@ function MessageIcon({ size = 14, color = '#FFFFFF' }: { size?: number; color?: 
 
 const CANDIDATE_URLS = [
   API_CONFIG.baseUrl,
+  API_CONFIG.fallbackUrl,
   'http://192.168.1.4:8000/api',
   'http://10.104.217.217:8000/api',
   'http://192.168.1.2:8000/api',

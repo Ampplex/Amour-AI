@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { StyleSheet, Animated, Easing, Dimensions, StyleProp, ViewStyle } from 'react-native';
+import { StyleSheet, Animated, Easing, Dimensions, StyleProp, ViewStyle, Text } from 'react-native';
 import Svg, { Path, G } from 'react-native-svg';
 import { LOGO_DATA } from './logoData';
 
@@ -17,10 +17,10 @@ export interface AmourLogoVectorProps {
 /**
  * AmourLogoVector
  *
- * 100% Vector code rendering of the Amour AI branding.
- * 
+ * 100% Vector code rendering of the Closi AI branding.
+ *
  * - When showText=false: Displays only the iconic emblem (no text), perfectly centered.
- * - When showText=true: Displays the full lockup with typography.
+ * - When showText=true: Displays the full lockup with "CLOSI AI" typography.
  * - Brackets expand outward along their diagonal axes and smoothly return to (0, 0).
  * - Zero raster images, pure OLED black compatible.
  */
@@ -91,41 +91,43 @@ export default function AmourLogoVector({
   // Dimensions
   let W: number;
   let H: number;
-  let viewBox: string;
+  let emblemW: number;
+  let emblemH: number;
 
   if (showText) {
-    // Full lockup with text
+    // Full lockup with emblem + "CLOSI AI" typography
     W = Math.round(Math.min(width * 0.90, maxWidth));
     H = Math.round(W * (LOGO_DATA.canvasHeight / LOGO_DATA.canvasWidth));
-    viewBox = LOGO_DATA.viewBox;
+    emblemH = Math.round(H * 0.90);
+    emblemW = Math.round(emblemH * LOGO_DATA.emblemOnly.aspectRatio);
   } else {
     // Emblem ONLY (no text)
     const emblemTarget = size || maxWidth || 110;
     W = Math.round(Math.min(width * 0.45, emblemTarget));
     H = Math.round(W * (LOGO_DATA.emblemOnly.height / LOGO_DATA.emblemOnly.width));
-    viewBox = LOGO_DATA.emblemOnly.viewBox;
+    emblemW = W;
+    emblemH = H;
   }
 
   // Expansion distance in SVG units
   const svgShift = Math.round(offset * 28);
 
   return (
-    <Animated.View style={[styles.container, { width: W, height: H, opacity: fade }, style]}>
+    <Animated.View
+      accessibilityLabel={showText ? 'Closi AI' : 'Closi AI emblem'}
+      style={[
+        styles.container,
+        showText && { flexDirection: 'row', gap: Math.max(10, Math.round(W * 0.035)) },
+        { width: W, height: H, opacity: fade },
+        style,
+      ]}
+    >
       <Svg
-        viewBox={viewBox}
-        width={W}
-        height={H}
+        viewBox={LOGO_DATA.emblemOnly.viewBox}
+        width={emblemW}
+        height={emblemH}
         style={styles.svg}
       >
-        {/* Optional Typography: Rendered only when showText=true */}
-        {showText && (
-          <Path
-            d={LOGO_DATA.typography}
-            fill="#FFFFFF"
-            fillRule="evenodd"
-          />
-        )}
-
         {/* Static Center Node */}
         <Path
           d={LOGO_DATA.centerNode}
@@ -148,6 +150,22 @@ export default function AmourLogoVector({
           />
         </G>
       </Svg>
+
+      {showText && (
+        <Text
+          numberOfLines={1}
+          adjustsFontSizeToFit
+          allowFontScaling={false}
+          style={[
+            styles.brandText,
+            {
+              fontSize: Math.max(24, Math.round(H * 0.50)),
+            },
+          ]}
+        >
+          CLOSI AI
+        </Text>
+      )}
     </Animated.View>
   );
 }
@@ -161,5 +179,12 @@ const styles = StyleSheet.create({
   svg: {
     backgroundColor: 'transparent',
     overflow: 'visible',
+  },
+  brandText: {
+    color: '#FFFFFF',
+    fontFamily: 'ChangaOne-Regular',
+    letterSpacing: 1.5,
+    includeFontPadding: false,
+    flexShrink: 1,
   },
 });

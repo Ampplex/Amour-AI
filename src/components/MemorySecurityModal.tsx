@@ -304,7 +304,7 @@ export function MemorySecurityModal({
               <View style={styles.tabContent}>
                 <Text style={styles.sectionTitle}>12-Word Recovery Phrase</Text>
                 <Text style={styles.sectionSubtitle}>
-                  Write down these 12 words in a secure place. Amour AI never knows your words or your encryption key.
+                  Write down these 12 words in a secure place. Closi AI never knows your words or your encryption key.
                   If you switch phones, you will need this phrase to unlock your memories.
                 </Text>
 

@@ -1,9 +1,9 @@
 {
   "expo": {
-    "name": "Amour AI",
+    "name": "Closi AI",
     "slug": "amour-ai",
     "owner": "ankesh-kumar",
-    "scheme": "amour-ai",
+    "scheme": ["closi-ai", "amour-ai"],
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",

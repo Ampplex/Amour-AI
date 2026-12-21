@@ -36,7 +36,7 @@ export default function NotFoundScreen() {
   return (
     <View style={styles.container}>
       <AmourLogoVector size={100} showText={false} animated={false} />
-      <Text style={styles.text}>Redirecting to Amour AI...</Text>
+      <Text style={styles.text}>Redirecting to Closi AI...</Text>
     </View>
   );
 }

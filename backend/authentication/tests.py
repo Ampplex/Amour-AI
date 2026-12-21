@@ -99,3 +99,30 @@ class AdminConsolePasswordTests(SimpleTestCase):
             ).status_code,
             403,
         )
+
+    def test_console_branding_and_closi_csrf_origin(self):
+        response = self.client.get("/console/")
+        self.assertContains(response, "Closi AI — Admin Console Login")
+
+        csrf_token = self._csrf_token_from_login()
+        login_res = self.client.post(
+            "/console/",
+            {"password": "console-test-password"},
+            HTTP_X_CSRFTOKEN=csrf_token,
+            HTTP_ORIGIN="https://api.closi.online",
+            HTTP_HOST="api.closi.online",
+        )
+        self.assertEqual(login_res.status_code, 302)
+
+    def test_public_base_url_prefers_closi_over_render_external_url(self):
+        from unittest.mock import patch
+        from django.test import RequestFactory
+        from .views import _get_public_base_url
+
+        factory = RequestFactory()
+        req = factory.get("/api/auth/signup/", HTTP_HOST="api.closi.online", secure=True)
+
+        with patch.dict("os.environ", {"RENDER_EXTERNAL_URL": "https://amour-ai-v3e4.onrender.com"}, clear=False):
+            with patch.dict("os.environ", {"BACKEND_PUBLIC_URL": ""}, clear=False):
+                self.assertEqual(_get_public_base_url(req), "https://api.closi.online")
+                self.assertEqual(_get_public_base_url(), "https://api.closi.online")

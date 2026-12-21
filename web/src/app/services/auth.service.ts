@@ -285,12 +285,12 @@ export class AuthService {
   devSessionLogin(email?: string, name?: string): void {
     const devUser: GoogleUser = {
       id: 'usr_dev_' + Date.now().toString(36),
-      email: email || 'alex@amour.ai',
+      email: email || 'alex@closi.online',
       name: name || 'Alex Vance',
       given_name: 'Alex',
       picture: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80',
       verified_email: true,
-      username: 'alex_amour',
+      username: 'alex_closi',
       reply_length: 'default',
     };
     this.setUser(devUser);

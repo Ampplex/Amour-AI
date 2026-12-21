@@ -5,7 +5,7 @@ import * as WebBrowser from 'expo-web-browser';
 import * as AuthSession from 'expo-auth-session';
 import * as Linking from 'expo-linking';
 import { GoogleSignin, statusCodes } from '@react-native-google-signin/google-signin';
-import { GOOGLE_CONFIG, API_CONFIG } from '../constants/authConfig';
+import { GOOGLE_CONFIG, API_CONFIG, fetchWithApiFallback } from '../constants/authConfig';
 import { clearFeedMemoryCache } from '../services/feedService';
 import { clearConversationCache } from '../services/conversationService';
 import { clearChatHistoryCache } from '../services/chatService';
@@ -61,6 +61,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 const CANDIDATE_URLS = [
   API_CONFIG.baseUrl,
+  API_CONFIG.fallbackUrl,
   'http://192.168.1.4:8000/api',
   'http://127.0.0.1:8000/api',
   'http://10.104.217.217:8000/api',
@@ -845,7 +846,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         headers['X-User-Id'] = user.id;
       }
 
-      const res = await fetch(`${API_CONFIG.baseUrl}/auth/delete-account/`, {
+      const res = await fetchWithApiFallback('/auth/delete-account/', {
         method: 'POST',
         headers,
         body: JSON.stringify({ user_id: user?.id }),

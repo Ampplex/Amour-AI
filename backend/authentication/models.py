@@ -28,7 +28,7 @@ class UserManager(BaseUserManager):
 
 class User(AbstractBaseUser, PermissionsMixin):
     """
-    Custom User Model for Amour AI.
+    Custom User Model for Closi AI.
     Every user id is their unique namespace in Reeve / Neo4j memory graph.
     """
     id = models.CharField(primary_key=True, max_length=128, default=uuid.uuid4, editable=False)

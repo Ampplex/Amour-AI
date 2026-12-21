@@ -1,5 +1,5 @@
 import { Injectable, inject, signal } from '@angular/core';
-import { API_CONFIG } from './config';
+import { fetchWithApiFallback } from './config';
 import { KeyService } from './key.service';
 import { PersonaItem } from './persona.service';
 
@@ -28,9 +28,9 @@ export class ConversationService {
     this.isLoading.set(true);
 
     const userKey = this.keyService.getOrCreateUserKey();
-    const url = `${API_CONFIG.baseUrl}/memory/conversations/?user_id=${encodeURIComponent(userId)}&user_key=${encodeURIComponent(userKey)}`;
+    const url = `/memory/conversations/?user_id=${encodeURIComponent(userId)}&user_key=${encodeURIComponent(userKey)}`;
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithApiFallback(url, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',

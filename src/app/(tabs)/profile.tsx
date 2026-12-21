@@ -260,7 +260,7 @@ export default function ProfileScreen() {
   const handleSignOut = () => {
     showAlert(
       'Sign Out',
-      'Are you sure you want to sign out from Amour AI?',
+      'Are you sure you want to sign out from Closi AI?',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -322,7 +322,7 @@ export default function ProfileScreen() {
           <View style={styles.guestIconCircle}>
             <UserIcon size={38} color="#FFFFFF" />
           </View>
-          <Text style={styles.guestTitle}>Welcome to Amour AI</Text>
+          <Text style={styles.guestTitle}>Welcome to Closi AI</Text>
           <Text style={styles.guestSubtitle}>
             Sign in or create an account to customize your profile, chat with AI companions, and access exclusive personas.
           </Text>

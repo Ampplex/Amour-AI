@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { API_CONFIG } from './config';
+import { fetchWithApiFallback } from './config';
 
 const SECURE_STORE_KEY = 'amour_reeve_user_memory_key';
 
@@ -170,7 +170,7 @@ export class KeyService {
     try {
       const rawUserKey = this.getOrCreateUserKey();
       const { salt, nonce, encryptedBlob } = await this.encryptMemoryKeyWithPhrase(phrase);
-      const res = await fetch(`${API_CONFIG.baseUrl}/memory/key-backup/`, {
+      const res = await fetchWithApiFallback('/memory/key-backup/', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -202,7 +202,7 @@ export class KeyService {
     token?: string
   ): Promise<{ success: boolean; error?: string }> {
     try {
-      const res = await fetch(`${API_CONFIG.baseUrl}/memory/key-backup/?user_id=${encodeURIComponent(userId)}`, {
+      const res = await fetchWithApiFallback(`/memory/key-backup/?user_id=${encodeURIComponent(userId)}`, {
         method: 'GET',
         headers: {
           'Content-Type': 'application/json',

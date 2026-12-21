@@ -115,6 +115,7 @@ const DUMMY_IDS = new Set<string>([
 // Helper to attempt fetch across candidate endpoints (adb reverse or local Wi-Fi)
 const CANDIDATE_URLS = [
   API_CONFIG.baseUrl,
+  API_CONFIG.fallbackUrl,
   'http://127.0.0.1:8000/api',
   'http://192.168.1.4:8000/api',
   'http://10.104.217.217:8000/api',
@@ -155,7 +156,7 @@ export async function getStoredPersonas(userId?: string): Promise<PersonaItem[]>
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) {
         return parsed.filter(
-          (p) => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core'
+          (p) => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core' && p.creator_name !== 'Closi Core'
         );
       }
     }
@@ -183,7 +184,7 @@ export async function fetchAndSyncPersonas(userId?: string): Promise<PersonaItem
       const serverList: PersonaItem[] = await res.json();
       if (Array.isArray(serverList)) {
         const validServer = serverList.filter(
-          (p) => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core'
+          (p) => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core' && p.creator_name !== 'Closi Core'
         );
         // Persist real user personas in local storage
         await AsyncStorage.setItem(storageKey, JSON.stringify(validServer));

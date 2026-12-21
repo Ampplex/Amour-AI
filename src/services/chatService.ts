@@ -86,11 +86,12 @@ let lastBaseUrlVerifiedAt = 0;
 
 const CANDIDATE_URLS = [
   API_CONFIG.baseUrl,
+  API_CONFIG.fallbackUrl,
   'http://192.168.1.4:8000/api',
   'http://127.0.0.1:8000/api',
 ];
 
-let activeBaseUrl = API_CONFIG.baseUrl || 'https://amour-ai-v3e4.onrender.com/api';
+let activeBaseUrl = API_CONFIG.baseUrl || 'https://api.closi.online/api';
 
 function chatCacheKey(userId: string, personaId: string): string {
   return `${userId.trim()}:${personaId.trim()}`;

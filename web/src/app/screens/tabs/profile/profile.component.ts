@@ -109,7 +109,7 @@ import { MemorySecurityModalComponent } from '../../../components/memory-securit
             <span class="group-title">Account</span>
           </div>
 
-          <a href="https://amour-ai-v3e4.onrender.com/privacy/" target="_blank" class="menu-item-row">
+          <a href="https://api.closi.online/privacy/" target="_blank" class="menu-item-row">
             <div class="menu-item-left">
               <span class="menu-item-name">Privacy Policy</span>
             </div>

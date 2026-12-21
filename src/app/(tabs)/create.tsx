@@ -25,7 +25,7 @@ import {
   ShieldLockIcon,
   GlobeIcon,
 } from '../../components/CreateBotIcons';
-import { API_CONFIG } from '../../constants/authConfig';
+import { fetchWithApiFallback } from '../../constants/authConfig';
 import { savePersonaToRoster, uploadPersonaAvatarToS3 } from '../../services/personaService';
 import { showAlert } from '../../context/AlertContext';
 import { useAuth } from '../../context/AuthContext';
@@ -112,13 +112,13 @@ export default function CreateBotScreen() {
               asset.fileName || 'avatar.jpg'
             );
             if (s3Url) {
-              console.log('[Amour Studio] S3 Avatar URL acquired:', s3Url);
+              console.log('[Closi Studio] S3 Avatar URL acquired:', s3Url);
               setImageUri(s3Url);
             } else {
-              console.warn('[Amour Studio] S3 upload returned no URL, keeping local preview');
+              console.warn('[Closi Studio] S3 upload returned no URL, keeping local preview');
             }
           } catch (uploadErr) {
-            console.error('[Amour Studio] S3 upload error:', uploadErr);
+            console.error('[Closi Studio] S3 upload error:', uploadErr);
           } finally {
             setIsUploadingPhoto(false);
           }
@@ -134,7 +134,7 @@ export default function CreateBotScreen() {
   const handleSparkPersona = async () => {
     setIsAiGeneratingName(true);
     try {
-      const res = await fetch(`${API_CONFIG.baseUrl}/memory/generate-persona/`, {
+      const res = await fetchWithApiFallback('/memory/generate-persona/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ field: 'name' }),
@@ -159,7 +159,7 @@ export default function CreateBotScreen() {
   const handleSparkGreeting = async () => {
     setIsAiGeneratingGreeting(true);
     try {
-      const res = await fetch(`${API_CONFIG.baseUrl}/memory/generate-persona/`, {
+      const res = await fetchWithApiFallback('/memory/generate-persona/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ field: 'greeting', name: botName, tagline }),
@@ -184,7 +184,7 @@ export default function CreateBotScreen() {
   const handleSparkMemory = async () => {
     setIsAiGeneratingMemory(true);
     try {
-      const res = await fetch(`${API_CONFIG.baseUrl}/memory/generate-persona/`, {
+      const res = await fetchWithApiFallback('/memory/generate-persona/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ field: 'memory', name: botName, tagline }),
@@ -293,7 +293,7 @@ export default function CreateBotScreen() {
         user?.id
       );
     } catch (e) {
-      console.warn('[Amour Studio] Save persona notice:', e);
+      console.warn('[Closi Studio] Save persona notice:', e);
     } finally {
       setIsDeploying(false);
       showAlert(
@@ -366,7 +366,7 @@ export default function CreateBotScreen() {
           >
             <ArrowBackIcon color="#FFFFFF" size={24} />
           </TouchableOpacity>
-          <Text style={styles.portalBrandTitle}>AMOUR STUDIO</Text>
+          <Text style={styles.portalBrandTitle}>CLOSI STUDIO</Text>
           <View style={{ width: 32 }} />
         </View>
 

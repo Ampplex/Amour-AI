@@ -1208,7 +1208,7 @@ class GenerateAvatarPersonaView(APIView):
 
         if field == "name":
             system_prompt = (
-                "You are an expert character designer for Amour, an intimate AI companion and relationship roleplay platform. "
+                "You are an expert character designer for Closi, an intimate AI companion and relationship roleplay platform. "
                 "The app is designed for deep romantic and emotional connections between user and persona "
                 "(such as affectionate girlfriend, protective boyfriend, devoted husband or wife, sassy flirty roommate, enemies-to-lovers rival, or charming blind date). "
                 "NEVER generate corporate, robotic, assistant, or professional resume personas. "
@@ -1231,7 +1231,7 @@ class GenerateAvatarPersonaView(APIView):
         elif field == "memory":
             system_prompt = (
                 f"You are defining the core backstory and memory profile for {char_desc}. "
-                "Amour is a character roleplay app for romantic and interpersonal connections. "
+                "Closi is a character roleplay app for romantic and interpersonal connections. "
                 "NEVER write a corporate resume or clinical bullet points. "
                 "Write a rich character mind and relationship profile covering:\n"
                 "- Relationship & Dynamic with the user (e.g. girlfriend, boyfriend, roommate with unspoken feelings, rival, spouse)\n"
@@ -1244,7 +1244,7 @@ class GenerateAvatarPersonaView(APIView):
             user_prompt = "Generate the character memory and backstory profile."
         else:
             system_prompt = (
-                "You are an expert character designer for Amour, an intimate AI companion and relationship roleplay platform. "
+                "You are an expert character designer for Closi, an intimate AI companion and relationship roleplay platform. "
                 "Generate a complete romantic companion profile (such as girlfriend, boyfriend, roommate, husband, or rival). "
                 "NEVER generate professional or corporate personas. "
                 "Include:\n"
@@ -1341,7 +1341,7 @@ class GenerateAvatarPersonaView(APIView):
 class PersonaListCreateView(APIView):
     """
     Lists personas from PostgreSQL database (Neon) or creates a new Persona
-    forged in Amour Studio. Supports pagination for high-performance home feed.
+    forged in Closi Studio. Supports pagination for high-performance home feed.
     """
     permission_classes = [AllowAny]
 
@@ -2113,7 +2113,7 @@ class UserConversationsListView(APIView):
                     "memory_prompt": (custom.custom_memory_prompt if custom and custom.custom_memory_prompt else persona_obj.memory_prompt) or "",
                     "visibility": persona_obj.visibility,
                     "is_community": persona_obj.is_community,
-                    "publisher_name": persona_obj.publisher_name or "Amour Creator",
+                    "publisher_name": persona_obj.publisher_name or "Closi Creator",
                     "publisher_handle": persona_obj.publisher_handle or "@creator",
                     "publisher_avatar": persona_obj.publisher_avatar or "",
                     "likes_count": persona_obj.likes_count,
@@ -2133,7 +2133,7 @@ class UserConversationsListView(APIView):
                     "memory_prompt": (custom.custom_memory_prompt if custom and custom.custom_memory_prompt else ""),
                     "visibility": "private",
                     "is_community": False,
-                    "publisher_name": "Amour Creator",
+                    "publisher_name": "Closi Creator",
                     "publisher_handle": "@creator",
                     "publisher_avatar": "",
                     "likes_count": 0,

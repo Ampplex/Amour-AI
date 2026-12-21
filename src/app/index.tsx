@@ -62,7 +62,7 @@ export default function StartScreen() {
       accessibilityLabel="Tap to skip to home"
     >
       <View style={styles.centerContent}>
-        {/* Full vector logo with animated brackets and Amour AI typography */}
+        {/* Full vector emblem with animated brackets and Closi AI typography */}
         <AmourLogoVector
           maxWidth={Math.min(width * 0.85, 340)}
           showText={true}

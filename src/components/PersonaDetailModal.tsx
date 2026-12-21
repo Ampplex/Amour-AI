@@ -277,11 +277,11 @@ export default function PersonaDetailModal({
 
   const handleShare = async () => {
     try {
-      const shareUrl = `https://amour.ai/p/${activePersona.id}`;
-      const intro = activePersona.tagline || activePersona.greeting || 'Meet my AI companion on Amour!';
+      const shareUrl = `https://closi.online/p/${activePersona.id}`;
+      const intro = activePersona.tagline || activePersona.greeting || 'Meet my AI companion on Closi!';
       await Share.share({
         title: `Chat with ${activePersona.name}`,
-        message: `Chat with ${activePersona.name} on Amour AI!\n\n"${intro}"\n\n${shareUrl}`,
+        message: `Chat with ${activePersona.name} on Closi AI!\n\n"${intro}"\n\n${shareUrl}`,
       });
     } catch (err) {
       console.warn('[Share] Error sharing persona:', err);

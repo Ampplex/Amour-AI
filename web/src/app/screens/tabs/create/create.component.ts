@@ -40,7 +40,7 @@ const MEMORY_TAGS = [
           </button>
         }
         <h1 class="header-title">
-          {{ stage === 0 ? 'Amour Studio' : stage === 1 ? 'Persona Visuals' : stage === 2 ? 'Mind & Voice' : 'Launch Review' }}
+          {{ stage === 0 ? 'Closi Studio' : stage === 1 ? 'Persona Visuals' : stage === 2 ? 'Mind & Voice' : 'Launch Review' }}
         </h1>
         @if (stage > 0) {
           <span class="step-indicator">Step {{ stage }}/3</span>

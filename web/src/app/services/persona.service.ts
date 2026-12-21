@@ -1,5 +1,5 @@
 import { Injectable, signal, inject } from '@angular/core';
-import { API_CONFIG } from './config';
+import { API_CONFIG, fetchWithApiFallback } from './config';
 import { KeyService } from './key.service';
 
 export interface PersonaItem {
@@ -56,7 +56,7 @@ export class PersonaService {
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed)) {
-          return parsed.filter(p => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core');
+          return parsed.filter(p => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core' && p.creator_name !== 'Closi Core');
         }
       }
     } catch {}
@@ -81,7 +81,7 @@ export class PersonaService {
           if (res.ok) {
             const serverList: PersonaItem[] = await res.json();
             if (Array.isArray(serverList)) {
-              const valid = serverList.filter(p => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core');
+              const valid = serverList.filter(p => !DUMMY_IDS.has(p.id) && p.creator_name !== 'Amour Core' && p.creator_name !== 'Closi Core');
               this.personas.set(valid);
               try {
                 localStorage.setItem(this.getStorageKey(userId), JSON.stringify(valid));
@@ -139,9 +139,9 @@ export class PersonaService {
 
     // Post to backend
     const userKey = this.keyService.getOrCreateUserKey();
-    const url = `${API_CONFIG.baseUrl}/memory/personas/?user_key=${encodeURIComponent(userKey)}`;
+    const url = `/memory/personas/?user_key=${encodeURIComponent(userKey)}`;
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithApiFallback(url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -210,9 +210,9 @@ export class PersonaService {
     }
 
     const userKey = this.keyService.getOrCreateUserKey();
-    const patchUrl = `${API_CONFIG.baseUrl}/memory/personas/${encodeURIComponent(id)}/?user_key=${encodeURIComponent(userKey)}`;
+    const patchUrl = `/memory/personas/${encodeURIComponent(id)}/?user_key=${encodeURIComponent(userKey)}`;
     try {
-      const res = await fetch(patchUrl, {
+      const res = await fetchWithApiFallback(patchUrl, {
         method: 'PATCH',
         headers: {
           'Content-Type': 'application/json',

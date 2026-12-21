@@ -1,6 +1,6 @@
-# Amour AI — Angular Web Application
+# Closi AI — Angular Web Application
 
-This directory contains the standalone web version of **Amour AI**, built with **Angular (v22)** and **TypeScript**. It replicates the exact mobile interface, OLED dark design system, and client-side zero-knowledge encryption architecture of the React Native mobile app, while connecting to the same shared backend.
+This directory contains the standalone web version of **Closi AI**, built with **Angular (v22)** and **TypeScript**. It replicates the exact mobile interface, OLED dark design system, and client-side zero-knowledge encryption architecture of the React Native mobile app, while connecting to the same shared backend.
 
 ---
 
@@ -8,7 +8,7 @@ This directory contains the standalone web version of **Amour AI**, built with *
 
 ### 1. Shared Backend & Endpoints
 The web version shares the same PostgreSQL (Neon) and Django REST backend:
-- **Base API URL**: `https://amour-ai-v3e4.onrender.com/api` (with automatic fallback to local `http://127.0.0.1:8000/api`)
+- **Base API URL**: `https://api.closi.online/api` (with automatic fallback to `https://amour-ai-v3e4.onrender.com/api`)
 - **Authentication**: Email/Password login, Signup with email verification, Password recovery, and Profile picture upload to AWS S3.
 - **Companion Memory & Reeve Graph**: Message streaming and memory indexing via `/api/memory/chat/`.
 - **Public Feed & Discovery**: `/api/memory/personas/?visibility=public` with double-tap like, follower sync, and community showcase.
@@ -26,7 +26,7 @@ The web version shares the same PostgreSQL (Neon) and Django REST backend:
   1. **Home**: Community Feed with double-tap heart pop animation, floating chat bubble, like counter, and opener preview.
   2. **Personas**: Personal companion roster with All / Private / Public filters, squircle avatars, edit, delete, and direct chat CTA.
   3. **Chats**: Active conversation threads with latest messages and relative timestamps.
-  4. **Create (Amour Studio)**: 4-stage creation wizard (Portal, Visuals with S3 photo upload & border colors, Mind & Voice with AI generation, Launch Review & Deploy).
+  4. **Create (Closi Studio)**: 4-stage creation wizard (Portal, Visuals with S3 photo upload & border colors, Mind & Voice with AI generation, Launch Review & Deploy).
   5. **Profile**: User card, companion reply length preferences (Short, Balanced, Narrative), Memory Security modal, and account management.
 - **Full Companion Chat Experience**:
   - Spoken dialogue in quotes (`"..."`) rendered as bright white text.

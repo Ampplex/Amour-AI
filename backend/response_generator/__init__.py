@@ -1,5 +1,5 @@
 """
-Response Generator package for Amour AI.
+Response Generator package for Closi AI.
 
 Modular conversational persona response generation, KV cache prompt assembly,
 output sanitization, tone tracking, and LLM inference.

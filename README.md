@@ -1,12 +1,12 @@
-# Amour AI
+# Closi AI
 
-Amour AI is a next-generation AI companion and roleplay platform built for iOS and Android with Expo (React Native) and a high-performance Django + PostgreSQL backend powered by AWS Bedrock (Llama 3.1 8B).
+Closi AI is a next-generation AI companion and roleplay platform built for iOS and Android with Expo (React Native) and a high-performance Django + PostgreSQL backend powered by AWS Bedrock (Llama 3.1 8B).
 
 ---
 
 ## Features
 
-- **Amour Studio**: Multi-stage avatar creation suite:
+- **Closi Studio**: Multi-stage avatar creation suite:
   - Custom border palette styling for avatar portraits (Crimson, Violet, Emerald, Amber, Sapphire).
   - AI-assisted persona generation (name, tagline, opener, and memory synthesis via AWS Bedrock Llama 3.1 8B).
   - Markdown roleplay preview with differentiated formatting for speech and descriptive actions.
@@ -35,7 +35,7 @@ Amour Chat/
 │   └── requirements.txt     # Python backend dependencies
 ├── src/                     # Expo React Native frontend
 │   ├── app/                 # Expo Router file-based screens
-│   │   ├── (tabs)/          # Tabs: Explore, Create (Amour Studio), Profile
+│   │   ├── (tabs)/          # Tabs: Explore, Create (Closi Studio), Profile
 │   │   ├── login.tsx        # Login screen
 │   │   └── signup.tsx       # Sign up screen
 │   ├── components/          # Reusable UI components & SVG icons
@@ -74,7 +74,7 @@ python manage.py migrate
 python manage.py runserver 0.0.0.0:8000
 ```
 
-The admin-only **LLM Usage** tab at `/console/` shows request counts, token usage,
+The admin-only **LLM Usage** tab at `/console/` (deployed at `https://api.closi.online/console/`) shows request counts, token usage,
 latency, failures, and the latest provider-reported Groq rate-limit headers for
 requests made through the response-generation client (including Qwen). It stores
 provider/model and request metadata only; prompts, completions, and user IDs are

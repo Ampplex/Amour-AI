@@ -266,7 +266,7 @@ export default function ReportContentModal({
 
               {/* Policy note */}
               <Text style={styles.policyNote}>
-                Amour AI companions use generative AI models. Reports are reviewed by our moderation team to keep Amour safe.
+                Closi AI companions use generative AI models. Reports are reviewed by our moderation team to keep Closi safe.
                 {userEmail ? ` A confirmation will be sent to ${userEmail}.` : ''}
               </Text>
 

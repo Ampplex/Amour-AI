@@ -20,7 +20,7 @@ User = get_user_model()
 @method_decorator(sensitive_post_parameters("password"), name="dispatch")
 class AdminConsoleWebView(View):
     """
-    Production Web Admin Console for Amour AI.
+    Production Web Admin Console for Closi AI.
     Accessible at /console/.
     Provides real-time analytics, user account administration, and chat activity monitoring.
     """
@@ -33,7 +33,7 @@ class AdminConsoleWebView(View):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Amour AI — Admin Console Login</title>
+  <title>Closi AI — Admin Console Login</title>
   <style>
     body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: #09090b; color: #fafafa; font-family: system-ui, sans-serif; }}
     main {{ width: min(360px, calc(100% - 40px)); padding: 28px; background: #18181b; border: 1px solid #27272a; border-radius: 16px; }}
@@ -47,7 +47,7 @@ class AdminConsoleWebView(View):
 </head>
 <body>
   <main>
-    <h1>Amour AI Admin</h1>
+    <h1>Closi AI Admin</h1>
     <p>Enter the console password to continue.</p>
     {error_html}
     <form method="post" action="/console/">
@@ -91,8 +91,8 @@ class AdminConsoleWebView(View):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Amour AI — Admin Console</title>
-  <link rel="icon" href="https://amour-ai-v3e4.onrender.com/static/favicon.ico">
+  <title>Closi AI — Admin Console</title>
+  <link rel="icon" href="/static/favicon.ico">
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -158,7 +158,7 @@ class AdminConsoleWebView(View):
         </div>
         <div>
           <div class="flex items-center space-x-2">
-            <span class="font-extrabold text-base tracking-tight text-white">Amour AI</span>
+            <span class="font-extrabold text-base tracking-tight text-white">Closi AI</span>
             <span class="text-xs uppercase tracking-wider font-semibold px-2 py-0.5 rounded-full bg-brand-500/10 text-brand-500 border border-brand-500/20">Admin</span>
           </div>
           <span class="text-[11px] text-zinc-400">Live Production Operations</span>

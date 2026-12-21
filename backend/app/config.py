@@ -3,7 +3,7 @@ from pydantic_settings import BaseSettings
 from typing import List
 
 class Settings(BaseSettings):
-    PROJECT_NAME: str = "Amour AI Backend"
+    PROJECT_NAME: str = "Closi AI Backend"
     API_V1_STR: str = "/api"
     
     # PostgreSQL Configuration

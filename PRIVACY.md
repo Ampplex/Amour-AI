@@ -1,8 +1,8 @@
-# Privacy Policy for Amour AI
+# Privacy Policy for Closi AI
 
-**Last updated:** October 30, 2026
+**Last updated:** December 21, 2026
 
-Amour AI ("we", "our", or "us") is dedicated to protecting your personal information and your right to privacy. This Privacy Policy describes how we collect, use, and protect your data when you use the Amour AI mobile application.
+Closi AI (formerly Amour AI; "we", "our", or "us") is dedicated to protecting your personal information and your right to privacy. This Privacy Policy describes how we collect, use, and protect your data when you use the Closi AI mobile application.
 
 ## 1. Information We Collect
 - **Account Information:** When you authenticate via Google Sign-In, we receive basic profile information provided by Google (your name, email address, and profile picture).
@@ -23,4 +23,4 @@ Your data is protected using industry-standard encryption protocols. You can req
 
 ## 5. Contact Us
 For questions regarding this privacy policy or your personal data, contact support:
-- Email: support@amour.ai
+- Email: support@closi.online

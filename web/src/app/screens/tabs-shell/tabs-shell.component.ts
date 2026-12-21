@@ -22,7 +22,7 @@ import { AuthService } from '../../services/auth.service';
       <aside class="desktop-sidebar">
         <!-- Top Logo Lockup -->
         <div class="sidebar-header">
-          <a routerLink="home" class="sidebar-logo-link" title="Amour AI">
+          <a routerLink="home" class="sidebar-logo-link" title="Closi AI">
             <app-amour-logo [size]="155" [showText]="true" [animated]="false"></app-amour-logo>
           </a>
         </div>
@@ -96,7 +96,7 @@ import { AuthService } from '../../services/auth.service';
                 <div class="user-fallback">{{ (user.name || 'U').charAt(0).toUpperCase() }}</div>
               }
               <div class="user-meta">
-                <span class="user-name">{{ user.name || 'Amour User' }}</span>
+                <span class="user-name">{{ user.name || 'Closi User' }}</span>
                 <span class="user-badge">Encrypted Session</span>
               </div>
             </a>

@@ -3,7 +3,7 @@
  * CLIENT-MANAGED ZERO-KNOWLEDGE ENCRYPTION & ACCOUNT RECOVERY SERVICE
  * ========================================================================================
  *
- * This module provides the client-side cryptographic foundation for Amour AI's
+ * This module provides the client-side cryptographic foundation for Closi AI's
  * integration with the Reeve Memory Graph (SDK >= 0.1.42).
  *
  * HYBRID SECURITY ARCHITECTURE (Apple / WhatsApp Standard):
@@ -35,7 +35,7 @@
 
 import * as SecureStore from 'expo-secure-store';
 import * as Crypto from 'expo-crypto';
-import { API_CONFIG } from '../constants/authConfig';
+import { fetchWithApiFallback } from '../constants/authConfig';
 
 const SECURE_STORE_KEY = 'amour_reeve_user_memory_key';
 
@@ -247,8 +247,7 @@ export async function uploadKeyBackup(
   token?: string
 ): Promise<boolean> {
   try {
-    const baseUrl = API_CONFIG.baseUrl || 'https://amour-ai-v3e4.onrender.com/api';
-    const res = await fetch(`${baseUrl}/memory/key-backup/`, {
+    const res = await fetchWithApiFallback('/memory/key-backup/', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -276,8 +275,7 @@ export async function fetchKeyBackup(
   token?: string
 ): Promise<{ has_backup: boolean; encrypted_blob?: string; salt?: string; nonce?: string } | null> {
   try {
-    const baseUrl = API_CONFIG.baseUrl || 'https://amour-ai-v3e4.onrender.com/api';
-    const res = await fetch(`${baseUrl}/memory/key-backup/?user_id=${encodeURIComponent(userId)}`, {
+    const res = await fetchWithApiFallback(`/memory/key-backup/?user_id=${encodeURIComponent(userId)}`, {
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',

@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { API_CONFIG } from '../constants/authConfig';
+import { fetchWithApiFallback } from '../constants/authConfig';
 import { getOrCreateUserKey } from './keyService';
 import { PersonaItem } from './personaService';
 
@@ -133,9 +133,7 @@ async function performConversationsRequest(
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 25000);
   try {
-    const baseUrl = API_CONFIG.baseUrl || 'https://amour-ai-v3e4.onrender.com/api';
-    const url = `${baseUrl}/memory/conversations/?user_id=${encodeURIComponent(userId)}&page=${page}&page_size=${pageSize}`;
-    return await fetch(url, {
+    return await fetchWithApiFallback(`/memory/conversations/?user_id=${encodeURIComponent(userId)}&page=${page}&page_size=${pageSize}`, {
       method: 'GET',
       headers: {
         'Content-Type': 'application/json',

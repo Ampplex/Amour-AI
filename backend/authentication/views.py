@@ -63,7 +63,7 @@ def _get_public_base_url(request=None) -> str:
     Prioritizes explicit environment overrides, Render auto-configured domain,
     or the active request's origin over local developer fallback IPs.
     """
-    env_url = (os.environ.get("BACKEND_PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL") or "").rstrip("/")
+    env_url = (os.environ.get("BACKEND_PUBLIC_URL") or "").rstrip("/")
     if env_url and not any(local_ip in env_url for local_ip in ("192.168.", "127.0.0.1", "localhost")):
         return env_url
 
@@ -75,15 +75,15 @@ def _get_public_base_url(request=None) -> str:
         except Exception:
             pass
 
-    configured = getattr(settings, "BACKEND_PUBLIC_URL", "https://amour-ai-v3e4.onrender.com").rstrip("/")
+    configured = getattr(settings, "BACKEND_PUBLIC_URL", "https://api.closi.online").rstrip("/")
     if any(local_ip in configured for local_ip in ("192.168.", "127.0.0.1", "localhost")):
-        return "https://amour-ai-v3e4.onrender.com"
+        return "https://api.closi.online"
     return configured
 
 
 class PrivacyPolicyView(APIView):
     """
-    Public web view displaying Amour AI's Privacy Policy.
+    Public web view displaying Closi AI's Privacy Policy.
     Complies with Google Play Developer Policy and Data Safety requirements.
     """
     permission_classes = [AllowAny]
@@ -94,7 +94,7 @@ class PrivacyPolicyView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Privacy Policy - Amour AI</title>
+  <title>Privacy Policy - Closi AI</title>
   <style>
     :root {
       --bg: #09090B;
@@ -193,23 +193,23 @@ class PrivacyPolicyView(APIView):
 </head>
 <body>
   <div class="container">
-    <div class="badge">AMOUR AI</div>
+    <div class="badge">CLOSI AI</div>
     <h1>Privacy Policy</h1>
-    <div class="meta">Last Updated: November 2, 2026 &bull; Application: Amour AI (com.amour.chat)</div>
+    <div class="meta">Last Updated: December 21, 2026 &bull; Application: Closi AI (formerly Amour AI, com.amour.chat)</div>
 
     <div class="highlight-box">
       <p><strong>Zero-Knowledge Memory Guarantee:</strong> Your private conversations and AI persona memories are protected with client-managed AES-256-GCM encryption. The decryption key is generated and stored exclusively on your device hardware (Keystore / Keychain). Our servers, database administrators, and cloud hosts cannot read your encrypted memories.</p>
     </div>
 
     <h2>1. Introduction</h2>
-    <p>Amour AI ("we", "our", or "us"), operated by Ampplex, is committed to safeguarding your personal data and upholding user privacy. This Privacy Policy outlines our practices concerning data collection, zero-knowledge encryption architecture, and your rights when using the Amour AI mobile application.</p>
+    <p>Closi AI ("we", "our", or "us"), operated by Ampplex, is committed to safeguarding your personal data and upholding user privacy. This Privacy Policy outlines our practices concerning data collection, zero-knowledge encryption architecture, and your rights when using the Closi AI mobile application.</p>
 
     <h2>2. Zero-Knowledge Cryptographic Architecture</h2>
-    <p>Amour AI incorporates client-managed encryption for conversational memories:</p>
+    <p>Closi AI incorporates client-managed encryption for conversational memories:</p>
     <ul>
       <li><strong>Hardware Key Storage:</strong> A 256-bit cryptographically secure key is generated upon initial launch and stored within your mobile device's secure enclave (iOS Keychain or Android Keystore via Expo SecureStore).</li>
       <li><strong>Client-Side Encryption:</strong> Memory graphs, factual summaries, and persona episodes are encrypted using authenticated AES-256-GCM prior to transmission or persistence to our cloud graph database (Neo4j).</li>
-      <li><strong>Account Recovery:</strong> Users can optionally backup their key encrypted with a 12-word BIP-39 recovery phrase. The server stores only the ciphertext, salt, and nonce. Without your 12-word phrase, recovery blobs are mathematically unrecoverable by anyone, including Amour AI.</li>
+      <li><strong>Account Recovery:</strong> Users can optionally backup their key encrypted with a 12-word BIP-39 recovery phrase. The server stores only the ciphertext, salt, and nonce. Without your 12-word phrase, recovery blobs are mathematically unrecoverable by anyone, including Closi AI.</li>
     </ul>
 
     <h2>3. Information We Collect</h2>
@@ -241,22 +241,22 @@ class PrivacyPolicyView(APIView):
     <p>You have full ownership and control over your personal data:</p>
     <ul>
       <li><strong>In-App Memory Erasure:</strong> You can clear all conversational memories for any persona directly within the app at any time.</li>
-      <li><strong>Account Deletion:</strong> You may request complete account deletion and permanent data purging by contacting us at <a href="mailto:ankesh3905222@gmail.com">ankesh3905222@gmail.com</a>. All associated records and backups will be irrevocably deleted within 30 days.</li>
+      <li><strong>Account Deletion:</strong> You may request complete account deletion and permanent data purging by contacting us at <a href="mailto:support@closi.online">support@closi.online</a>. All associated records and backups will be irrevocably deleted within 30 days.</li>
     </ul>
 
     <h2>7. Age Requirement (18+)</h2>
-    <p>Amour AI is strictly intended for individuals aged <strong>18 and older</strong>. We do not knowingly solicit or collect data from anyone under 18 years of age. If we learn that personal data of a minor has been collected, we will take immediate steps to delete the account and associated records.</p>
+    <p>Closi AI is strictly intended for individuals aged <strong>18 and older</strong>. We do not knowingly solicit or collect data from anyone under 18 years of age. If we learn that personal data of a minor has been collected, we will take immediate steps to delete the account and associated records.</p>
 
     <h2>8. Changes to this Policy</h2>
     <p>We may periodically update this policy to reflect operational, legal, or regulatory requirements. Any updates will be posted to this URL with an updated revision date.</p>
 
     <h2>9. Contact Us</h2>
-    <p>If you have any questions, security disclosures, or privacy requests regarding Amour AI, please contact our team:</p>
-    <p><strong>Email:</strong> <a href="mailto:ankesh3905222@gmail.com">ankesh3905222@gmail.com</a><br>
+    <p>If you have any questions, security disclosures, or privacy requests regarding Closi AI, please contact our team:</p>
+    <p><strong>Email:</strong> <a href="mailto:support@closi.online">support@closi.online</a><br>
     <strong>Developer:</strong> Ampplex &bull; Ankesh Kumar</p>
 
     <div class="footer">
-      &copy; 2026 Amour AI &bull; All Rights Reserved
+      &copy; 2026 Closi AI &bull; All Rights Reserved
     </div>
   </div>
 </body>
@@ -508,7 +508,7 @@ class ConfirmEmailView(APIView):
 class WebVerifyEmailView(APIView):
     """
     Web landing view when user clicks confirmation link from their email client.
-    Inserts/activates user in PostgreSQL and displays an Amour AI themed success page.
+    Inserts/activates user in PostgreSQL and displays a Closi AI themed success page.
     """
     permission_classes = [AllowAny]
 
@@ -524,7 +524,7 @@ class WebVerifyEmailView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Link Expired - Amour AI</title>
+  <title>Link Expired - Closi AI</title>
   <style>
     body { background-color: #09090B; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
     .card { background: #121216; border: 1px solid #27272A; border-radius: 16px; padding: 36px 28px; max-width: 440px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
@@ -538,8 +538,8 @@ class WebVerifyEmailView(APIView):
   <div class="card">
     <div class="badge">LINK EXPIRED</div>
     <h1>Verification Link Invalid</h1>
-    <p>This confirmation link has expired or has already been used. Please open the Amour app and request a new confirmation email.</p>
-    <a href="amour-ai://login" class="btn">Open Amour App</a>
+    <p>This confirmation link has expired or has already been used. Please open the Closi AI app and request a new confirmation email.</p>
+    <a href="closi-ai://login" class="btn">Open Closi App</a>
   </div>
 </body>
 </html>"""
@@ -588,7 +588,7 @@ class WebVerifyEmailView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Email Confirmed - Amour AI</title>
+  <title>Email Confirmed - Closi AI</title>
   <style>
     body {{ background-color: #09090B; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }}
     .card {{ background: #121216; border: 1px solid #27272A; border-radius: 16px; padding: 40px 30px; max-width: 440px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }}
@@ -601,11 +601,11 @@ class WebVerifyEmailView(APIView):
 </head>
 <body>
   <div class="card">
-    <div class="logo">AMOUR AI</div>
+    <div class="logo">CLOSI AI</div>
     <div class="success-icon">✓</div>
     <h1>Email Confirmed!</h1>
-    <p>Your account (<strong>{safe_email}</strong>) is verified and ready. You can now return to the Amour app and sign in.</p>
-    <a href="amour-ai://login" class="btn">Open Amour App</a>
+    <p>Your account (<strong>{safe_email}</strong>) is verified and ready. You can now return to the Closi AI app and sign in.</p>
+    <a href="closi-ai://login" class="btn">Open Closi App</a>
   </div>
 </body>
 </html>"""
@@ -875,7 +875,7 @@ class WebResetPasswordView(APIView):
     """
     Web landing view for password reset when opened in a browser.
     GET: Displays password entry form.
-    POST: Updates password and displays confirmation with 'Open Amour App' button.
+    POST: Updates password and displays confirmation with 'Open Closi App' button.
     """
     permission_classes = [AllowAny]
 
@@ -891,7 +891,7 @@ class WebResetPasswordView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Reset Link Expired - Amour AI</title>
+  <title>Reset Link Expired - Closi AI</title>
   <style>
     body { background-color: #09090B; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
     .card { background: #121216; border: 1px solid #27272A; border-radius: 16px; padding: 36px 28px; max-width: 440px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
@@ -905,8 +905,8 @@ class WebResetPasswordView(APIView):
   <div class="card">
     <div class="badge">LINK EXPIRED</div>
     <h1>Reset Link Invalid or Expired</h1>
-    <p>This password reset link has expired or has already been used. Please request a new password reset from the Amour app.</p>
-    <a href="amour-ai://login" class="btn">Open Amour App</a>
+    <p>This password reset link has expired or has already been used. Please request a new password reset from the Closi AI app.</p>
+    <a href="closi-ai://login" class="btn">Open Closi App</a>
   </div>
 </body>
 </html>"""
@@ -919,7 +919,7 @@ class WebResetPasswordView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Reset Password - Amour AI</title>
+  <title>Reset Password - Closi AI</title>
   <style>
     body {{ background-color: #09090B; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }}
     .card {{ background: #121216; border: 1px solid #27272A; border-radius: 16px; padding: 36px 28px; max-width: 440px; width: 100%; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }}
@@ -936,7 +936,7 @@ class WebResetPasswordView(APIView):
 <body>
   <div class="card">
     <div style="text-align: center;">
-      <div class="logo">AMOUR AI</div>
+      <div class="logo">CLOSI AI</div>
       <h1>Create New Password</h1>
       <p class="sub">Set a new password for <strong>{safe_email}</strong></p>
     </div>
@@ -990,7 +990,7 @@ class WebResetPasswordView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Password Reset Complete - Amour AI</title>
+  <title>Password Reset Complete - Closi AI</title>
   <style>
     body { background-color: #09090B; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; box-sizing: border-box; }
     .card { background: #121216; border: 1px solid #27272A; border-radius: 16px; padding: 40px 30px; max-width: 440px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }
@@ -1004,8 +1004,8 @@ class WebResetPasswordView(APIView):
   <div class="card">
     <div class="success-icon">✓</div>
     <h1>Password Updated!</h1>
-    <p>Your password has been changed successfully. You can now open the Amour app and sign in with your new password.</p>
-    <a href="amour-ai://login" class="btn">Open Amour App</a>
+    <p>Your password has been changed successfully. You can now open the Closi AI app and sign in with your new password.</p>
+    <a href="closi-ai://login" class="btn">Open Closi App</a>
   </div>
 </body>
 </html>"""
@@ -1390,7 +1390,7 @@ class AdminUserDetailView(ConsoleAdminAPIView):
 class AdminReportsView(ConsoleAdminAPIView):
     """
     Admin Console View to list, search, and filter in-app AI content reports.
-    Reflects all user reports on the Amour AI Web Admin Console.
+    Reflects all user reports on the Closi AI Web Admin Console.
     """
     permission_classes = [AllowAny]
 
@@ -1560,7 +1560,7 @@ class WebAccountDeletionView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Account & Data Deletion - Amour AI</title>
+  <title>Account & Data Deletion - Closi AI</title>
   <style>
     :root {
       --bg: #09090B;
@@ -1693,9 +1693,9 @@ class WebAccountDeletionView(APIView):
 </head>
 <body>
   <div class="container">
-    <div class="badge">Amour AI • Google Play Compliance</div>
+    <div class="badge">Closi AI • Google Play Compliance</div>
     <h1>Request Account & Data Deletion</h1>
-    <p>In accordance with our Privacy Policy and Google Play Developer policies, you have the full right to permanently delete your Amour AI account and all associated personal data at any time.</p>
+    <p>In accordance with our Privacy Policy and Google Play Developer policies, you have the full right to permanently delete your Closi AI account and all associated personal data at any time.</p>
 
     <div class="card">
       <h3>What data will be permanently wiped?</h3>
@@ -1710,7 +1710,7 @@ class WebAccountDeletionView(APIView):
     <div class="card">
       <h3>How to Delete Your Data</h3>
       <p style="margin-bottom: 10px;"><strong>Method 1: Inside the Mobile App (Instant)</strong></p>
-      <p style="font-size: 14px; margin-bottom: 16px;">Open the Amour AI app &gt; Go to <strong>Settings / Profile</strong> &gt; Tap <strong>Delete Account</strong>.</p>
+      <p style="font-size: 14px; margin-bottom: 16px;">Open the Closi AI app &gt; Go to <strong>Settings / Profile</strong> &gt; Tap <strong>Delete Account</strong>.</p>
       <p style="margin-bottom: 10px;"><strong>Method 2: Web Deletion Request Form</strong></p>
       <p style="font-size: 14px;">Enter your registered account credentials below to immediately and irreversibly delete your account and all associated AI memories from our servers.</p>
     </div>
@@ -1728,8 +1728,8 @@ class WebAccountDeletionView(APIView):
     </form>
 
     <div class="footer">
-      Support Contact: <a href="mailto:ankesh3905222@gmail.com" style="color: var(--accent); text-decoration: none;">ankesh3905222@gmail.com</a><br>
-      &copy; 2026 Amour AI. Zero-knowledge, private personal AI companions.
+      Support Contact: <a href="mailto:support@closi.online" style="color: var(--accent); text-decoration: none;">support@closi.online</a><br>
+      &copy; 2026 Closi AI. Zero-knowledge, private personal AI companions.
     </div>
   </div>
 </body>
@@ -1760,7 +1760,7 @@ class WebAccountDeletionView(APIView):
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Account Deleted - Amour AI</title>
+  <title>Account Deleted - Closi AI</title>
   <style>
     body {{ background: #09090B; color: #FFFFFF; font-family: -apple-system, BlinkMacSystemFont, sans-serif; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 20px; }}
     .card {{ background: #121216; border: 1px solid #27272A; border-radius: 18px; padding: 40px; max-width: 480px; text-align: center; box-shadow: 0 10px 40px rgba(0,0,0,0.6); }}

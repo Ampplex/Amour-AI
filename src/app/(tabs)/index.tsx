@@ -451,11 +451,11 @@ export default function HomeScreen() {
   // Share Persona handler via native OS share sheet
   const handleSharePersona = useCallback(async (persona: FeedPersonaItem) => {
     try {
-      const shareUrl = `https://amour.ai/p/${persona.id}`;
-      const intro = persona.tagline || persona.greeting || 'Meet my AI companion on Amour!';
+      const shareUrl = `https://closi.online/p/${persona.id}`;
+      const intro = persona.tagline || persona.greeting || 'Meet my AI companion on Closi!';
       await Share.share({
         title: `Chat with ${persona.name}`,
-        message: `Chat with ${persona.name} on Amour AI!\n\n"${intro}"\n\n${shareUrl}`,
+        message: `Chat with ${persona.name} on Closi AI!\n\n"${intro}"\n\n${shareUrl}`,
       });
     } catch (err) {
       console.warn('[Share] Error sharing persona:', err);
@@ -500,7 +500,7 @@ export default function HomeScreen() {
       <View style={styles.topHeader}>
         <View style={styles.headerLogoRow}>
           <AmourLogoVector size={30} showText={false} animated={false} />
-          <Text style={styles.headerBrandText}>AMOUR</Text>
+          <Text style={styles.headerBrandText}>CLOSI</Text>
         </View>
       </View>
 

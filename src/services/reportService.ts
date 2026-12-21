@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { API_CONFIG } from '../constants/authConfig';
+import { fetchWithApiFallback } from '../constants/authConfig';
 
 export interface ReportPayload {
   contentType: 'message' | 'persona';
@@ -27,13 +27,12 @@ const OFFLINE_REPORTS_KEY = '@amour_queued_reports_v1';
  * Submits an in-app report for AI-generated content (chat message or AI persona).
  * Fulfills Google Play Store AI-Generated Content Policy.
  * Dispatches an automated email acknowledgment to the user via Brevo and surfaces
- * the report on the Amour AI Web Admin Console.
+ * the report on the Closi AI Web Admin Console.
  */
 export async function submitContentReport(
   payload: ReportPayload,
   token?: string
 ): Promise<ReportResponse> {
-  const endpoint = `${API_CONFIG.baseUrl}/memory/report/`;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -55,7 +54,7 @@ export async function submitContentReport(
   };
 
   try {
-    const res = await fetch(endpoint, {
+    const res = await fetchWithApiFallback('/memory/report/', {
       method: 'POST',
       headers,
       body: JSON.stringify(bodyData),

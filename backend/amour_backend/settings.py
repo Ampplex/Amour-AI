@@ -126,6 +126,9 @@ STORAGES = {
 
 # CSRF Trusted Origins for cloud deployments
 CSRF_TRUSTED_ORIGINS = [
+    "https://api.closi.online",
+    "https://closi.online",
+    "https://*.closi.online",
     "https://*.onrender.com",
     "https://*.up.railway.app",
     "https://*.fly.dev",
@@ -191,11 +194,8 @@ GOOGLE_CLIENT_IDS = [
 # Brevo Email Service & Public App URL
 BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "")
 BREVO_SENDER_EMAIL = os.environ.get("BREVO_SENDER_EMAIL", "ankesh3905222@gmail.com")
-BREVO_SENDER_NAME = os.environ.get("BREVO_SENDER_NAME", "Amour AI")
-BACKEND_PUBLIC_URL = os.environ.get(
-    "BACKEND_PUBLIC_URL",
-    os.environ.get("RENDER_EXTERNAL_URL", "https://amour-ai-v3e4.onrender.com")
-)
+BREVO_SENDER_NAME = os.environ.get("BREVO_SENDER_NAME", "Closi AI")
+BACKEND_PUBLIC_URL = os.environ.get("BACKEND_PUBLIC_URL", "https://api.closi.online")
 
 # Security-Hardened Logging Configuration:
 # - Automatically scrubs PII (emails, phones, cards, tokens, IPs, passwords) via PIIRedactionFilter

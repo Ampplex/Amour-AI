@@ -293,7 +293,7 @@ export default function SignupScreen() {
 
               {/* Terms text */}
               <Text style={styles.termsText}>
-                By creating an account, you agree to Amour AI's{' '}
+                By creating an account, you agree to Closi AI's{' '}
                 <Text style={styles.termsLink}>Terms of Service</Text> and{' '}
                 <Text style={styles.termsLink}>Privacy Policy</Text>.
               </Text>

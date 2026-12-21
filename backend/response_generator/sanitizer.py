@@ -1,5 +1,5 @@
 """
-Text sanitization utilities for Amour companion responses.
+Text sanitization utilities for Closi companion responses.
 """
 
 import re
