@@ -275,7 +275,7 @@ export default function CreateBotScreen() {
         }
       }
 
-      const userHandle = user?.email ? `@${user.email.split('@')[0]}` : '@creator';
+      const userHandle = user?.username ? `@${user.username}` : '@creator';
       await savePersonaToRoster(
         {
           name: botName.trim(),

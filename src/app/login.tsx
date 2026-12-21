@@ -38,14 +38,14 @@ export default function LoginScreen() {
 
   useEffect(() => {
     if (user) {
-      router.replace('/(tabs)');
+      router.replace(user.needsUsername ? '/choose-username' : '/(tabs)');
     }
   }, [user]);
 
   const handleGoogleSignIn = async () => {
     const loggedInUser = await signInWithGoogle();
     if (loggedInUser) {
-      router.replace('/(tabs)');
+      router.replace(loggedInUser.needsUsername ? '/choose-username' : '/(tabs)');
     }
   };
 

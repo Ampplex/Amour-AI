@@ -30,6 +30,7 @@ class PersonaChatMessageSerializer(serializers.ModelSerializer):
 class PersonaSerializer(serializers.ModelSerializer):
     creator_name = serializers.CharField(source="creator.name", read_only=True, default="Anonymous")
     creator_id = serializers.CharField(source="creator.id", read_only=True, default=None)
+    creator_username = serializers.CharField(source="creator.username", read_only=True, default=None)
 
     class Meta:
         model = Persona
@@ -51,7 +52,22 @@ class PersonaSerializer(serializers.ModelSerializer):
             "publisher_avatar",
             "creator_name",
             "creator_id",
+            "creator_username",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        creator = instance.creator
+        if creator:
+            if creator.username:
+                data["publisher_handle"] = f"@{creator.username}"
+            elif not data.get("publisher_handle"):
+                data["publisher_handle"] = "@creator"
+            if creator.name:
+                data["publisher_name"] = creator.name
+            if creator.picture:
+                data["publisher_avatar"] = creator.picture
+        return data

@@ -339,7 +339,7 @@ export default function ProfileScreen() {
     );
   }
 
-  const username = user.username || user.email.split('@')[0] || 'user';
+  const username = user.username || 'user';
 
   return (
     <SafeAreaView style={styles.safeArea} edges={['top']}>

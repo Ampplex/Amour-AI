@@ -1,5 +1,8 @@
+import re
 import uuid
 from django.db import models
+from django.db.models import Q
+from django.db.models.functions import Lower
 from django.contrib.auth.models import AbstractBaseUser, PermissionsMixin, BaseUserManager
 
 class UserManager(BaseUserManager):
@@ -58,26 +61,46 @@ class User(AbstractBaseUser, PermissionsMixin):
     USERNAME_FIELD = "email"
     REQUIRED_FIELDS = []
 
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Lower("username"),
+                condition=Q(username__isnull=False) & ~Q(username=""),
+                name="uniq_auth_user_username_lower",
+            ),
+        ]
+
+    @staticmethod
+    def validate_username_format(raw_username: str):
+        """Normalizes and validates a user-chosen handle (3–30 chars: a-z, 0-9, _)."""
+        clean = (raw_username or "").strip().lstrip("@").lower()
+        if not re.fullmatch(r"[a-z0-9_]{3,30}", clean):
+            return None, "Username must be 3–30 characters (letters, numbers, and underscores only)."
+        return clean, None
+
     def clean_username(self, candidate_username: str) -> str:
         """Sanitizes username: lowercase alphanumeric and underscores only."""
-        import re
         clean = re.sub(r"[^a-zA-Z0-9_]", "", candidate_username.strip().lower())
         return clean or f"user_{uuid.uuid4().hex[:6]}"
+
+    def generate_default_username(self) -> str:
+        """Generates a unique non-PII handle without deriving anything from email."""
+        while True:
+            candidate = f"user_{uuid.uuid4().hex[:8]}"
+            if not User.objects.filter(username__iexact=candidate).exclude(id=self.id).exists():
+                return candidate
 
     def save(self, *args, **kwargs):
         if not self.id:
             self.id = str(uuid.uuid4())
         if not self.namespace:
             self.namespace = self.id
-        # Automatically generate default unique username from email if not set
-        if not self.username and self.email:
-            base_handle = self.clean_username(self.email.split("@")[0])
-            candidate = base_handle
-            counter = 1
-            while User.objects.filter(username__iexact=candidate).exclude(id=self.id).exists():
-                candidate = f"{base_handle}_{counter}"
-                counter += 1
-            self.username = candidate
+        # Normalize explicit usernames to lowercase so handles stay consistent with the DB constraint
+        if self.username:
+            self.username = self.username.strip().lstrip("@").lower()
+        # Generate a non-PII unique handle when username is missing (never derive from email)
+        if not self.username:
+            self.username = self.generate_default_username()
         super().save(*args, **kwargs)
 
     def __str__(self):

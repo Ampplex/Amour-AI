@@ -71,6 +71,12 @@ export default function RootLayout() {
             }}
           />
           <Stack.Screen
+            name="choose-username"
+            options={{
+              animation: 'ios_from_right',
+            }}
+          />
+          <Stack.Screen
             name="forgot-password"
             options={{
               animation: 'ios_from_right',

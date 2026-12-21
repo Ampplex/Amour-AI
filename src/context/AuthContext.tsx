@@ -27,6 +27,8 @@ export interface GoogleUser {
   namespace?: string;
   token?: string;
   reply_length?: 'default' | 'short' | 'long';
+  isNewUser?: boolean;
+  needsUsername?: boolean;
 }
 
 interface AuthContextType {
@@ -38,8 +40,21 @@ interface AuthContextType {
   signInWithGoogle: () => Promise<GoogleUser | null>;
   signUpWithGoogle: () => Promise<GoogleUser | null>;
   loginWithEmail: (email: string, password: string) => Promise<{ success: boolean; error?: string; unverified?: boolean }>;
-  signUpWithEmail: (name: string, email: string, password: string) => Promise<{ success: boolean; requiresVerification?: boolean; error?: string; message?: string }>;
-  confirmEmail: (email: string, code: string) => Promise<{ success: boolean; error?: string; user?: GoogleUser }>;
+  signUpWithEmail: (
+    name: string,
+    email: string,
+    password: string,
+    username?: string
+  ) => Promise<{ success: boolean; requiresVerification?: boolean; error?: string; message?: string }>;
+  checkUsernameAvailability: (
+    username: string,
+    excludeUserId?: string
+  ) => Promise<{ available: boolean; username: string; error?: string }>;
+  confirmEmail: (
+    email: string,
+    code: string
+  ) => Promise<{ success: boolean; error?: string; user?: GoogleUser; usernameConflict?: boolean }>;
+  dismissUsernameOnboarding: () => void;
   resendVerification: (email: string) => Promise<{ success: boolean; error?: string; message?: string }>;
   forgotPassword: (email: string) => Promise<{ success: boolean; error?: string; message?: string }>;
   resetPassword: (email: string, code: string, newPassword: string) => Promise<{ success: boolean; error?: string; message?: string }>;
@@ -303,6 +318,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               if (res.ok) {
                 const data = await res.json();
                 const bUser = data.user;
+                const isNewUser = Boolean(data.is_new_user);
                 googleUser = {
                   id: bUser.id,
                   name: bUser.name,
@@ -314,6 +330,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
                   namespace: bUser.namespace,
                   username: bUser.username,
                   token: data.access_token,
+                  isNewUser,
+                  needsUsername: isNewUser,
                 };
                 console.log('[Auth] Django PostgreSQL registration saved, username:', bUser.username);
                 break;
@@ -493,6 +511,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             given_name: (resolvedName ? resolvedName.trim().split(' ')[0] : '') || resData.given_name || user.given_name,
             picture: resData.picture ?? user.picture,
             reply_length: resData.reply_length ?? data.reply_length ?? user.reply_length,
+            ...(data.username !== undefined ? { needsUsername: false, isNewUser: false } : {}),
           };
           setUser(updatedUser);
           AsyncStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(updatedUser)).catch(() => {});
@@ -637,21 +656,78 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return { success: false, error: lastError, unverified: isUnverified };
   };
 
+  const checkUsernameAvailability = async (
+    username: string,
+    excludeUserId?: string
+  ): Promise<{ available: boolean; username: string; error?: string }> => {
+    const clean = username.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9_]{3,30}$/.test(clean)) {
+      return {
+        available: false,
+        username: clean,
+        error: 'Username must be 3–30 characters (letters, numbers, underscores).',
+      };
+    }
+
+    const query = excludeUserId
+      ? `username=${encodeURIComponent(clean)}&exclude_user_id=${encodeURIComponent(excludeUserId)}`
+      : `username=${encodeURIComponent(clean)}`;
+
+    for (const base of CANDIDATE_URLS) {
+      try {
+        const res = await fetch(`${base}/auth/check-username/?${query}`, {
+          headers: { Accept: 'application/json' },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          return {
+            available: Boolean(data.available),
+            username: data.username || clean,
+            error: data.error,
+          };
+        }
+      } catch {
+        continue;
+      }
+    }
+    return {
+      available: false,
+      username: clean,
+      error: 'Could not verify username availability. Please try again.',
+    };
+  };
+
+  const dismissUsernameOnboarding = () => {
+    setUser((prev) => {
+      if (!prev) return null;
+      const updated: GoogleUser = { ...prev, needsUsername: false, isNewUser: false };
+      AsyncStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(updated)).catch(() => {});
+      return updated;
+    });
+  };
+
   const signUpWithEmail = async (
     name: string,
     email: string,
-    password: string
+    password: string,
+    username?: string
   ): Promise<{ success: boolean; requiresVerification?: boolean; error?: string; message?: string }> => {
     setLoading(true);
     setError(null);
     let lastError = 'Unable to connect to server.';
+    const cleanUsername = (username || '').trim().replace(/^@/, '').toLowerCase();
 
     for (const base of CANDIDATE_URLS) {
       try {
         const res = await fetch(`${base}/auth/signup/`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: name.trim(), email: email.trim().toLowerCase(), password }),
+          body: JSON.stringify({
+            name: name.trim(),
+            email: email.trim().toLowerCase(),
+            password,
+            ...(cleanUsername ? { username: cleanUsername } : {}),
+          }),
         });
 
         const data = await res.json();
@@ -679,7 +755,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const confirmEmail = async (
     email: string,
     code: string
-  ): Promise<{ success: boolean; error?: string; user?: GoogleUser }> => {
+  ): Promise<{ success: boolean; error?: string; user?: GoogleUser; usernameConflict?: boolean }> => {
     setLoading(true);
     setError(null);
     let lastError = 'Unable to connect to server.';
@@ -695,6 +771,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const data = await res.json();
         if (res.ok && data.user) {
           const bUser = data.user;
+          const usernameConflict = Boolean(data.username_conflict);
           const authedUser: GoogleUser = {
             id: bUser.id,
             name: bUser.name || 'User',
@@ -706,11 +783,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             namespace: bUser.namespace || bUser.id,
             username: bUser.username,
             token: data.access_token,
+            ...(usernameConflict ? { needsUsername: true } : {}),
           };
           setUser(authedUser);
           await AsyncStorage.setItem(LOCAL_SESSION_KEY, JSON.stringify(authedUser));
           setLoading(false);
-          return { success: true, user: authedUser };
+          return { success: true, user: authedUser, usernameConflict };
         } else {
           lastError = data.error || 'Confirmation failed';
           break;
@@ -885,7 +963,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         signUpWithGoogle: triggerGoogleAuth,
         loginWithEmail,
         signUpWithEmail,
+        checkUsernameAvailability,
         confirmEmail,
+        dismissUsernameOnboarding,
         resendVerification,
         forgotPassword,
         resetPassword,

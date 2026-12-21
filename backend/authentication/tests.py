@@ -1,8 +1,13 @@
+import json
 import re
+from unittest.mock import patch
 
-from django.test import Client, SimpleTestCase, override_settings
+from django.contrib.auth import get_user_model
+from django.db import IntegrityError, transaction
+from django.test import Client, SimpleTestCase, TestCase, override_settings
 
 from .console_auth import CONSOLE_SESSION_KEY
+from .models import EmailVerificationToken
 
 
 @override_settings(
@@ -126,3 +131,156 @@ class AdminConsolePasswordTests(SimpleTestCase):
             with patch.dict("os.environ", {"BACKEND_PUBLIC_URL": ""}, clear=False):
                 self.assertEqual(_get_public_base_url(req), "https://api.closi.online")
                 self.assertEqual(_get_public_base_url(), "https://api.closi.online")
+
+
+class UsernameSelectionAndUniquenessTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.existing = get_user_model().objects.create_user(
+            email="existing@example.com",
+            name="Existing User",
+            username="Ari_Studio",
+            password="testpassword123",
+        )
+
+    def test_db_enforces_case_insensitive_unique_username(self):
+        self.assertEqual(self.existing.username, "ari_studio")
+        User = get_user_model()
+        with self.assertRaises(IntegrityError):
+            with transaction.atomic():
+                User.objects.bulk_create([
+                    User(
+                        id="dup-id-1",
+                        namespace="dup-id-1",
+                        email="dup@example.com",
+                        username="ARI_STUDIO",
+                    )
+                ])
+
+    def test_check_username_endpoint_handles_availability_and_validation(self):
+        r_taken = self.client.get("/api/auth/check-username/?username=ARI_STUDIO")
+        self.assertEqual(r_taken.status_code, 200)
+        self.assertFalse(r_taken.json()["available"])
+
+        r_self = self.client.get(
+            f"/api/auth/check-username/?username=ari_studio&exclude_user_id={self.existing.id}"
+        )
+        self.assertEqual(r_self.status_code, 200)
+        self.assertTrue(r_self.json()["available"])
+
+        r_bad = self.client.get("/api/auth/check-username/?username=a")
+        self.assertEqual(r_bad.status_code, 200)
+        self.assertFalse(r_bad.json()["available"])
+
+        r_ok = self.client.get("/api/auth/check-username/?username=nova_2027")
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertTrue(r_ok.json()["available"])
+
+    @patch("authentication.views.send_verification_email", return_value=True)
+    def test_signup_stores_chosen_username_and_confirm_applies_it(self, _mock_email):
+        # Reject taken username (case-insensitive)
+        taken_res = self.client.post(
+            "/api/auth/signup/",
+            data=json.dumps({
+                "name": "New User",
+                "username": "ARI_STUDIO",
+                "email": "new@example.com",
+                "password": "password123",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(taken_res.status_code, 400)
+
+        # Reject invalid username
+        bad_res = self.client.post(
+            "/api/auth/signup/",
+            data=json.dumps({
+                "name": "New User",
+                "username": "bad!name",
+                "email": "new@example.com",
+                "password": "password123",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_res.status_code, 400)
+
+        # Accept unique username
+        ok_res = self.client.post(
+            "/api/auth/signup/",
+            data=json.dumps({
+                "name": "New User",
+                "username": "Hana_Sky",
+                "email": "new@example.com",
+                "password": "password123",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(ok_res.status_code, 200)
+
+        token_obj = EmailVerificationToken.objects.get(email="new@example.com", is_used=False)
+        confirm_res = self.client.post(
+            "/api/auth/confirm-email/",
+            data=json.dumps({"email": "new@example.com", "code": token_obj.code}),
+            content_type="application/json",
+        )
+        self.assertEqual(confirm_res.status_code, 200)
+        self.assertFalse(confirm_res.json()["username_conflict"])
+        self.assertEqual(confirm_res.json()["user"]["username"], "hana_sky")
+
+    @patch("authentication.views.send_verification_email", return_value=True)
+    def test_confirm_email_handles_username_race_conflict_safely(self, _mock_email):
+        self.client.post(
+            "/api/auth/signup/",
+            data=json.dumps({
+                "name": "Racer",
+                "username": "contested_name",
+                "email": "racer@example.com",
+                "password": "password123",
+            }),
+            content_type="application/json",
+        )
+        get_user_model().objects.create_user(
+            email="winner@example.com",
+            name="Winner",
+            username="contested_name",
+            password="password123",
+        )
+        token_obj = EmailVerificationToken.objects.get(email="racer@example.com", is_used=False)
+        confirm_res = self.client.post(
+            "/api/auth/confirm-email/",
+            data=json.dumps({"email": "racer@example.com", "code": token_obj.code}),
+            content_type="application/json",
+        )
+        self.assertEqual(confirm_res.status_code, 200)
+        self.assertTrue(confirm_res.json()["username_conflict"])
+        self.assertTrue(confirm_res.json()["user"]["username"].startswith("user_"))
+
+    def test_google_auth_flags_new_user_only_on_first_login(self):
+        first = self.client.post(
+            "/api/auth/google/",
+            data=json.dumps({
+                "profile": {
+                    "id": "google-sub-999",
+                    "email": "gnew@example.com",
+                    "name": "Google New",
+                }
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(first.status_code, 200)
+        self.assertTrue(first.json()["is_new_user"])
+        self.assertTrue(first.json()["user"]["username"].startswith("user_"))
+
+        second = self.client.post(
+            "/api/auth/google/",
+            data=json.dumps({
+                "profile": {
+                    "id": "google-sub-999",
+                    "email": "gnew@example.com",
+                    "name": "Google New",
+                }
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(second.status_code, 200)
+        self.assertFalse(second.json()["is_new_user"])

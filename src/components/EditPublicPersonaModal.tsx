@@ -201,7 +201,7 @@ export default function EditPublicPersonaModal({
               <View style={styles.avatarInfoCol}>
                 <Text style={styles.avatarInfoName} numberOfLines={1}>{name || 'Persona'}</Text>
                 <Text style={styles.avatarInfoHandle}>
-                  {persona.publisher_handle || (user?.email ? `@${user.email.split('@')[0]}` : '@creator')}
+                  {persona.publisher_handle || (user?.username ? `@${user.username}` : '@creator')}
                 </Text>
               </View>
             </View>

@@ -8,6 +8,7 @@ import re
 import secrets
 from datetime import timedelta
 from django.conf import settings
+from django.db import IntegrityError, transaction
 from django.utils import timezone
 from django.utils.html import escape
 from django.contrib.auth.hashers import make_password
@@ -309,7 +310,9 @@ class GoogleAuthView(APIView):
 
         # Upsert user in PostgreSQL
         user = User.objects.filter(email=email).first()
+        is_new_user = False
         if not user:
+            is_new_user = True
             # Use google_sub or generate id
             user_id = str(google_sub) if google_sub else str(User.objects.count() + 1)
             # The user id is their namespace
@@ -347,8 +350,46 @@ class GoogleAuthView(APIView):
             {
                 "access_token": str(refresh.access_token),
                 "refresh_token": str(refresh),
+                "is_new_user": is_new_user,
                 "user": UserSerializer(user).data,
             },
+            status=status.HTTP_200_OK,
+        )
+
+
+class UsernameAvailabilityView(APIView):
+    """
+    Checks whether a candidate username is valid and available (case-insensitive).
+    """
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        raw_username = request.query_params.get("username", "")
+        exclude_user_id = (request.query_params.get("exclude_user_id") or "").strip()
+
+        clean_username, err = User.validate_username_format(raw_username)
+        if err:
+            return Response(
+                {"available": False, "username": (raw_username or "").strip().lstrip("@").lower(), "error": err},
+                status=status.HTTP_200_OK,
+            )
+
+        qs = User.objects.filter(username__iexact=clean_username)
+        if exclude_user_id:
+            qs = qs.exclude(id=exclude_user_id)
+
+        if qs.exists():
+            return Response(
+                {
+                    "available": False,
+                    "username": clean_username,
+                    "error": f"Username '@{clean_username}' is already taken. Please choose another.",
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        return Response(
+            {"available": True, "username": clean_username},
             status=status.HTTP_200_OK,
         )
 
@@ -371,6 +412,18 @@ class SignupView(APIView):
         email = serializer.validated_data["email"].strip().lower()
         password = serializer.validated_data["password"]
         name = serializer.validated_data["name"].strip()
+        raw_username = (serializer.validated_data.get("username") or "").strip()
+
+        clean_username = ""
+        if raw_username:
+            clean_username, username_err = User.validate_username_format(raw_username)
+            if username_err:
+                return Response({"error": username_err}, status=status.HTTP_400_BAD_REQUEST)
+            if User.objects.filter(username__iexact=clean_username).exclude(email__iexact=email).exists():
+                return Response(
+                    {"error": f"Username '@{clean_username}' is already taken. Please choose another."},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         # Check if an active/verified user already exists
         existing_user = User.objects.filter(email=email).first()
@@ -388,12 +441,16 @@ class SignupView(APIView):
         expires_at = timezone.now() + timedelta(hours=24)
         hashed_password = make_password(password)
 
+        pending_payload = {"name": name, "password_hash": hashed_password}
+        if clean_username:
+            pending_payload["username"] = clean_username
+
         EmailVerificationToken.objects.create(
             email=email,
             token=token,
             code=code,
             token_type="signup",
-            payload={"name": name, "password_hash": hashed_password},
+            payload=pending_payload,
             expires_at=expires_at,
         )
 
@@ -458,8 +515,13 @@ class ConfirmEmailView(APIView):
         target_email = token_obj.email.strip().lower()
         payload = token_obj.payload or {}
         name = payload.get("name", "")
+        raw_username = (payload.get("username") or "").strip()
+        requested_username = None
+        if raw_username:
+            requested_username, _ = User.validate_username_format(raw_username)
         password_hash = payload.get("password_hash")
 
+        username_conflict = False
         # Fit into existing PostgreSQL User table schema
         user = User.objects.filter(email__iexact=target_email).first()
         if not user:
@@ -473,11 +535,22 @@ class ConfirmEmailView(APIView):
                 verified_email=True,
                 is_active=True,
             )
+            if requested_username:
+                if User.objects.filter(username__iexact=requested_username).exists():
+                    username_conflict = True
+                else:
+                    user.username = requested_username
             if password_hash:
                 user.password = password_hash
             else:
                 user.set_unusable_password()
-            user.save()
+            try:
+                with transaction.atomic():
+                    user.save()
+            except IntegrityError:
+                username_conflict = True
+                user.username = user.generate_default_username()
+                user.save()
             logger.info("Local user successfully registered in DB (id: %s)", user.id)
         else:
             user.verified_email = True
@@ -486,7 +559,18 @@ class ConfirmEmailView(APIView):
                 user.password = password_hash
             if name and not user.name:
                 user.name = name
-            user.save()
+            if requested_username:
+                if User.objects.filter(username__iexact=requested_username).exclude(id=user.id).exists():
+                    username_conflict = True
+                else:
+                    user.username = requested_username
+            try:
+                with transaction.atomic():
+                    user.save()
+            except IntegrityError:
+                username_conflict = True
+                user.username = user.generate_default_username()
+                user.save()
             logger.info("Existing user marked verified (id: %s)", user.id)
 
         token_obj.is_used = True
@@ -499,6 +583,7 @@ class ConfirmEmailView(APIView):
                 "success": True,
                 "access_token": str(refresh.access_token),
                 "refresh_token": str(refresh),
+                "username_conflict": username_conflict,
                 "user": UserSerializer(user).data,
             },
             status=status.HTTP_200_OK,
@@ -549,8 +634,13 @@ class WebVerifyEmailView(APIView):
         target_email = token_obj.email.strip().lower()
         payload = token_obj.payload or {}
         name = payload.get("name", "")
+        raw_username = (payload.get("username") or "").strip()
+        requested_username = None
+        if raw_username:
+            requested_username, _ = User.validate_username_format(raw_username)
         password_hash = payload.get("password_hash")
 
+        username_note = ""
         user = User.objects.filter(email__iexact=target_email).first()
         if not user:
             user_id = str(uuid.uuid4())
@@ -563,11 +653,22 @@ class WebVerifyEmailView(APIView):
                 verified_email=True,
                 is_active=True,
             )
+            if requested_username:
+                if User.objects.filter(username__iexact=requested_username).exists():
+                    username_note = "<p style='color:#FDA4AF;font-size:13px;'>Note: your chosen username was claimed before verification, so we assigned a temporary handle you can change in Edit Profile.</p>"
+                else:
+                    user.username = requested_username
             if password_hash:
                 user.password = password_hash
             else:
                 user.set_unusable_password()
-            user.save()
+            try:
+                with transaction.atomic():
+                    user.save()
+            except IntegrityError:
+                username_note = "<p style='color:#FDA4AF;font-size:13px;'>Note: your chosen username was claimed before verification, so we assigned a temporary handle you can change in Edit Profile.</p>"
+                user.username = user.generate_default_username()
+                user.save()
             logger.info("Web verification: inserted new user (id: %s)", user.id)
         else:
             user.verified_email = True
@@ -576,7 +677,18 @@ class WebVerifyEmailView(APIView):
                 user.password = password_hash
             if name and not user.name:
                 user.name = name
-            user.save()
+            if requested_username:
+                if User.objects.filter(username__iexact=requested_username).exclude(id=user.id).exists():
+                    username_note = "<p style='color:#FDA4AF;font-size:13px;'>Note: your chosen username was claimed before verification, so we assigned a temporary handle you can change in Edit Profile.</p>"
+                else:
+                    user.username = requested_username
+            try:
+                with transaction.atomic():
+                    user.save()
+            except IntegrityError:
+                username_note = "<p style='color:#FDA4AF;font-size:13px;'>Note: your chosen username was claimed before verification, so we assigned a temporary handle you can change in Edit Profile.</p>"
+                user.username = user.generate_default_username()
+                user.save()
             logger.info("Web verification: updated user (id: %s)", user.id)
 
         token_obj.is_used = True
@@ -605,6 +717,7 @@ class WebVerifyEmailView(APIView):
     <div class="success-icon">✓</div>
     <h1>Email Confirmed!</h1>
     <p>Your account (<strong>{safe_email}</strong>) is verified and ready. You can now return to the Closi AI app and sign in.</p>
+    {username_note}
     <a href="closi-ai://login" class="btn">Open Closi App</a>
   </div>
 </body>
@@ -1031,6 +1144,39 @@ class UserListView(APIView):
         )
 
 
+def _sync_user_public_profile(user, old_username=None):
+    """Sync updated username, display name, and avatar across personas and follow records."""
+    from memory.models import Persona, PublisherFollow
+
+    update_fields = {}
+    if user.username:
+        update_fields["publisher_handle"] = f"@{user.username}"
+    if user.name:
+        update_fields["publisher_name"] = user.name
+    if user.picture:
+        update_fields["publisher_avatar"] = user.picture
+    if update_fields:
+        Persona.objects.filter(creator=user).update(**update_fields)
+
+    if old_username and user.username and old_username.lower() != user.username.lower():
+        new_handle = f"@{user.username}"
+        old_variants = list({
+            f"@{old_username}",
+            old_username,
+            f"@{old_username.lower()}",
+            old_username.lower(),
+        })
+        for follow in PublisherFollow.objects.filter(publisher_handle__in=old_variants):
+            if PublisherFollow.objects.filter(
+                publisher_handle=new_handle,
+                user_identifier=follow.user_identifier,
+            ).exists():
+                follow.delete()
+            else:
+                follow.publisher_handle = new_handle
+                follow.save(update_fields=["publisher_handle"])
+
+
 class ProfileView(APIView):
     """
     Retrieve or update user profile (username, name, picture).
@@ -1058,6 +1204,7 @@ class ProfileView(APIView):
         if not user:
             return Response({"error": "User not found or unauthenticated"}, status=status.HTTP_404_NOT_FOUND)
 
+        old_username = user.username
         new_username = request.data.get("username")
         new_name = request.data.get("name")
         new_picture = request.data.get("picture")
@@ -1069,10 +1216,10 @@ class ProfileView(APIView):
                 user.reply_length = clean_length
 
         if new_username is not None:
-            clean_username = re.sub(r"[^a-zA-Z0-9_]", "", new_username.strip().lower())
-            if len(clean_username) < 3 or len(clean_username) > 30:
+            clean_username, username_err = User.validate_username_format(new_username)
+            if username_err:
                 return Response(
-                    {"error": "Username must be between 3 and 30 characters (letters, numbers, underscores)."},
+                    {"error": username_err},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
             if User.objects.filter(username__iexact=clean_username).exclude(id=user.id).exists():
@@ -1090,20 +1237,18 @@ class ProfileView(APIView):
         if new_picture is not None:
             user.picture = new_picture.strip()
 
-        user.save()
-
-        # Sync updated profile handle & avatar across user's personas
         try:
-            from memory.models import Persona
-            update_fields = {}
-            if user.username:
-                update_fields["publisher_handle"] = f"@{user.username}"
-            if user.name:
-                update_fields["publisher_name"] = user.name
-            if user.picture:
-                update_fields["publisher_avatar"] = user.picture
-            if update_fields:
-                Persona.objects.filter(creator=user).update(**update_fields)
+            with transaction.atomic():
+                user.save()
+        except IntegrityError:
+            return Response(
+                {"error": f"Username '@{user.username}' is already taken. Please choose another."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Sync updated profile handle, avatar, and follow records across user's personas
+        try:
+            _sync_user_public_profile(user, old_username=old_username)
         except Exception as exc:
             logger.warning(f"Could not sync persona handles for user {user.id}: {exc}")
 
@@ -1312,6 +1457,7 @@ class AdminUserDetailView(ConsoleAdminAPIView):
         if not user:
             return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 
+        old_username = user.username
         data = request.data
         updatable_fields = [
             "name",
@@ -1349,17 +1495,18 @@ class AdminUserDetailView(ConsoleAdminAPIView):
         if "password" in data and data["password"]:
             user.set_password(data["password"])
 
-        user.save()
-
-        # Synchronize persona handles and names if changed
         try:
-            from memory.models import Persona
-            if "username" in data and user.username:
-                Persona.objects.filter(creator=user).update(publisher_handle=f"@{user.username}")
-            if "name" in data and user.name:
-                Persona.objects.filter(creator=user).update(publisher_name=user.name)
-            if "picture" in data and user.picture:
-                Persona.objects.filter(creator=user).update(publisher_avatar=user.picture)
+            with transaction.atomic():
+                user.save()
+        except IntegrityError:
+            return Response(
+                {"error": f"Username @{user.username} is already taken"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        # Synchronize persona handles, names, avatars, and follow records if changed
+        try:
+            _sync_user_public_profile(user, old_username=old_username)
         except Exception:
             pass
 

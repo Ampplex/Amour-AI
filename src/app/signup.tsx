@@ -24,6 +24,9 @@ export default function SignupScreen() {
     params.initialStep === 'confirm' ? 'confirm' : 'form'
   );
   const [name, setName] = useState<string>('');
+  const [username, setUsername] = useState<string>('');
+  const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
+  const [usernameHint, setUsernameHint] = useState<string>('');
   const [email, setEmail] = useState<string>(params.prefillEmail || '');
   const [password, setPassword] = useState<string>('');
   const [confirmPassword, setConfirmPassword] = useState<string>('');
@@ -41,6 +44,7 @@ export default function SignupScreen() {
     user,
     signUpWithGoogle,
     signUpWithEmail,
+    checkUsernameAvailability,
     confirmEmail,
     resendVerification,
     loading: googleLoading,
@@ -52,14 +56,48 @@ export default function SignupScreen() {
 
   useEffect(() => {
     if (user) {
-      router.replace('/(tabs)');
+      router.replace(user.needsUsername ? '/choose-username' : '/(tabs)');
     }
   }, [user]);
+
+  useEffect(() => {
+    const clean = username.trim().toLowerCase();
+    if (!clean) {
+      setUsernameStatus('idle');
+      setUsernameHint('');
+      return;
+    }
+    if (!/^[a-z0-9_]{3,30}$/.test(clean)) {
+      setUsernameStatus('invalid');
+      setUsernameHint('3–30 characters. Letters, numbers, and underscores only.');
+      return;
+    }
+
+    let cancelled = false;
+    setUsernameStatus('checking');
+    setUsernameHint('Checking availability...');
+    const timer = setTimeout(async () => {
+      const res = await checkUsernameAvailability(clean);
+      if (cancelled) return;
+      if (res.available) {
+        setUsernameStatus('available');
+        setUsernameHint(`@${res.username} is available.`);
+      } else {
+        setUsernameStatus('taken');
+        setUsernameHint(res.error || `Username '@${clean}' is already taken.`);
+      }
+    }, 350);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [username]);
 
   const handleGoogleSignUp = async () => {
     const loggedInUser = await signUpWithGoogle();
     if (loggedInUser) {
-      router.replace('/(tabs)');
+      router.replace(loggedInUser.needsUsername ? '/choose-username' : '/(tabs)');
     }
   };
 
@@ -67,8 +105,19 @@ export default function SignupScreen() {
     setError('');
     setInfoMessage('');
 
-    if (!name.trim() || !email.trim() || !password.trim() || !confirmPassword.trim()) {
+    const cleanUsername = username.trim().toLowerCase();
+    if (!name.trim() || !cleanUsername || !email.trim() || !password.trim() || !confirmPassword.trim()) {
       setError('Please fill in all fields.');
+      return;
+    }
+
+    if (!/^[a-z0-9_]{3,30}$/.test(cleanUsername)) {
+      setError('Username must be 3–30 characters (letters, numbers, and underscores only).');
+      return;
+    }
+
+    if (usernameStatus === 'taken') {
+      setError(`Username '@${cleanUsername}' is already taken. Please choose another.`);
       return;
     }
 
@@ -83,7 +132,7 @@ export default function SignupScreen() {
     }
 
     setLoading(true);
-    const result = await signUpWithEmail(name, email, password);
+    const result = await signUpWithEmail(name, email, password, cleanUsername);
     setLoading(false);
 
     if (result.success) {
@@ -111,7 +160,7 @@ export default function SignupScreen() {
     setLoading(false);
 
     if (result.success) {
-      router.replace('/(tabs)');
+      router.replace(result.usernameConflict ? '/choose-username' : '/(tabs)');
     } else {
       setError(result.error || 'Invalid or expired confirmation code.');
     }
@@ -207,6 +256,45 @@ export default function SignupScreen() {
                     autoCapitalize="words"
                     autoCorrect={false}
                   />
+                </View>
+
+                {/* Username */}
+                <View style={styles.inputGroup}>
+                  <Text style={styles.label}>Username</Text>
+                  <View
+                    style={[
+                      styles.usernameRow,
+                      usernameStatus === 'available' ? styles.usernameRowOk : null,
+                      usernameStatus === 'taken' || usernameStatus === 'invalid' ? styles.usernameRowErr : null,
+                    ]}
+                  >
+                    <Text style={styles.usernamePrefix}>@</Text>
+                    <TextInput
+                      style={styles.usernameInput}
+                      placeholder="your_handle"
+                      placeholderTextColor={theme.colors.textMuted}
+                      value={username}
+                      onChangeText={(text) => {
+                        setUsername(text.toLowerCase().replace(/[^a-z0-9_]/g, ''));
+                        if (error) setError('');
+                      }}
+                      autoCapitalize="none"
+                      autoCorrect={false}
+                      maxLength={30}
+                    />
+                    {usernameStatus === 'checking' ? (
+                      <ActivityIndicator size="small" color={theme.colors.textMuted} />
+                    ) : null}
+                  </View>
+                  <Text
+                    style={[
+                      styles.usernameHint,
+                      usernameStatus === 'available' ? styles.usernameHintOk : null,
+                      usernameStatus === 'taken' || usernameStatus === 'invalid' ? styles.usernameHintErr : null,
+                    ]}
+                  >
+                    {usernameHint || 'Your public @handle — your email stays private.'}
+                  </Text>
                 </View>
 
                 {/* Email */}
@@ -533,6 +621,43 @@ const styles = StyleSheet.create({
     paddingVertical: 14,
     color: theme.colors.text,
     fontSize: 16,
+  },
+  usernameRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: theme.colors.surface,
+    borderColor: theme.colors.border,
+    borderWidth: 1,
+    borderRadius: theme.radius.md,
+    paddingHorizontal: 16,
+  },
+  usernameRowOk: {
+    borderColor: '#10B981',
+  },
+  usernameRowErr: {
+    borderColor: theme.colors.error,
+  },
+  usernamePrefix: {
+    color: theme.colors.textSecondary,
+    fontSize: 17,
+    fontWeight: '600',
+    marginRight: 4,
+  },
+  usernameInput: {
+    flex: 1,
+    paddingVertical: 14,
+    color: theme.colors.text,
+    fontSize: 16,
+  },
+  usernameHint: {
+    color: theme.colors.textMuted,
+    fontSize: 12,
+  },
+  usernameHintOk: {
+    color: '#10B981',
+  },
+  usernameHintErr: {
+    color: theme.colors.error,
   },
   codeInput: {
     backgroundColor: theme.colors.surface,

@@ -1352,7 +1352,7 @@ class PersonaListCreateView(APIView):
         scope = request.query_params.get("scope")
         creator_id = request.query_params.get("creator_id") or request.query_params.get("user_id")
         visibility = request.query_params.get("visibility")
-        queryset = Persona.objects.all().order_by("-created_at")
+        queryset = Persona.objects.select_related("creator").all().order_by("-created_at")
 
         if creator_id:
             queryset = queryset.filter(creator_id=creator_id)
@@ -1441,15 +1441,29 @@ class PersonaListCreateView(APIView):
             persona = serializer.save(creator=creator)
             updated_fields = []
             if creator:
-                if not persona.publisher_name:
-                    persona.publisher_name = creator.name or creator.email.split('@')[0]
+                if not creator.username:
+                    creator.save(update_fields=["username"])
+                canonical_handle = f"@{creator.username}"
+                if persona.publisher_handle != canonical_handle:
+                    persona.publisher_handle = canonical_handle
+                    updated_fields.append("publisher_handle")
+                email_local = creator.email.split("@")[0] if creator.email else ""
+                if (
+                    not persona.publisher_name
+                    or (
+                        email_local
+                        and persona.publisher_name.strip().lower() == email_local.lower()
+                        and (creator.name or "").strip().lower() != email_local.lower()
+                    )
+                ):
+                    persona.publisher_name = creator.name or canonical_handle
                     updated_fields.append("publisher_name")
                 if not persona.publisher_avatar and creator.picture:
                     persona.publisher_avatar = creator.picture
                     updated_fields.append("publisher_avatar")
-                if not persona.publisher_handle:
-                    persona.publisher_handle = f"@{creator.email.split('@')[0]}"
-                    updated_fields.append("publisher_handle")
+            elif not persona.publisher_handle:
+                persona.publisher_handle = "@creator"
+                updated_fields.append("publisher_handle")
             if persona.visibility == "public" and not persona.is_community:
                 persona.is_community = True
                 updated_fields.append("is_community")
@@ -1473,7 +1487,7 @@ class PersonaLikeToggleView(APIView):
 
         User = get_user_model()
         try:
-            persona = Persona.objects.get(id=persona_id)
+            persona = Persona.objects.select_related("creator").get(id=persona_id)
         except Persona.DoesNotExist:
             return Response({"error": "Persona not found"}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1613,28 +1627,39 @@ class PublisherProfileView(APIView):
 
         User = get_user_model()
         clean = identifier.strip()
+        bare = clean.lstrip("@")
         user = User.objects.filter(id=clean).first()
-        if not user:
-            user = User.objects.filter(email=clean).first()
-        if not user and clean.startswith("@"):
-            user = User.objects.filter(email__istartswith=clean[1:]).first()
+        if not user and bare:
+            user = User.objects.filter(username__iexact=bare).first()
 
         sample_persona = None
         if not user:
-            sample_persona = Persona.objects.filter(publisher_handle__iexact=clean).first()
-            if not sample_persona and not clean.startswith("@"):
-                sample_persona = Persona.objects.filter(publisher_handle__iexact=f"@{clean}").first()
+            sample_persona = Persona.objects.select_related("creator").filter(publisher_handle__iexact=clean).first()
+            if not sample_persona and bare:
+                sample_persona = Persona.objects.select_related("creator").filter(publisher_handle__iexact=f"@{bare}").first()
             if sample_persona and sample_persona.creator:
                 user = sample_persona.creator
 
-        publisher_name = user.name if user else (sample_persona.publisher_name if sample_persona and sample_persona.publisher_name else clean.replace("@", "").capitalize())
-        publisher_avatar = user.picture if (user and user.picture) else (sample_persona.publisher_avatar if sample_persona and sample_persona.publisher_avatar else "")
-        publisher_handle = f"@{user.email.split('@')[0]}" if user else (sample_persona.publisher_handle if sample_persona and sample_persona.publisher_handle else (clean if clean.startswith("@") else f"@{clean}"))
-
         if user:
-            personas = Persona.objects.filter(creator=user, visibility="public")
+            if not user.username:
+                user.save(update_fields=["username"])
+            publisher_handle = f"@{user.username}"
+            publisher_name = user.name or publisher_handle
+            publisher_avatar = user.picture or ""
+            personas = Persona.objects.select_related("creator").filter(creator=user, visibility="public")
         else:
-            personas = Persona.objects.filter(publisher_handle=publisher_handle, visibility="public")
+            publisher_handle = (
+                sample_persona.publisher_handle
+                if sample_persona and sample_persona.publisher_handle
+                else (clean if clean.startswith("@") else f"@{bare}")
+            )
+            publisher_name = (
+                sample_persona.publisher_name
+                if sample_persona and sample_persona.publisher_name
+                else (bare.capitalize() or "Creator")
+            )
+            publisher_avatar = sample_persona.publisher_avatar if sample_persona and sample_persona.publisher_avatar else ""
+            personas = Persona.objects.select_related("creator").filter(publisher_handle__iexact=publisher_handle, visibility="public")
 
         followers_count = PublisherFollow.objects.filter(
             publisher_handle__in=[publisher_handle, publisher_handle.lstrip("@"), f"@{publisher_handle.lstrip('@')}"]
@@ -1672,7 +1697,7 @@ class PersonaDetailView(APIView):
         from .serializers import PersonaSerializer
 
         try:
-            persona = Persona.objects.get(id=persona_id)
+            persona = Persona.objects.select_related("creator").get(id=persona_id)
         except Persona.DoesNotExist:
             return Response({"error": "Persona not found"}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1702,7 +1727,7 @@ class PersonaDetailView(APIView):
         from .reeve_service import store_memory_for_user
 
         try:
-            persona = Persona.objects.get(id=persona_id)
+            persona = Persona.objects.select_related("creator").get(id=persona_id)
         except Persona.DoesNotExist:
             return Response({"error": "Persona not found"}, status=status.HTTP_404_NOT_FOUND)
 
@@ -1735,9 +1760,17 @@ class PersonaDetailView(APIView):
                     status=status.HTTP_403_FORBIDDEN,
                 )
 
-            serializer = PersonaSerializer(persona, data=request.data, partial=True)
+            patch_data = request.data.copy()
+            if persona.creator:
+                patch_data.pop("publisher_handle", None)
+            serializer = PersonaSerializer(persona, data=patch_data, partial=True)
             if serializer.is_valid():
                 updated_persona = serializer.save()
+                if updated_persona.creator and updated_persona.creator.username:
+                    canonical_handle = f"@{updated_persona.creator.username}"
+                    if updated_persona.publisher_handle != canonical_handle:
+                        updated_persona.publisher_handle = canonical_handle
+                        updated_persona.save(update_fields=["publisher_handle"])
 
                 memory_prompt = request.data.get("memory_prompt")
                 greeting = request.data.get("greeting")
@@ -1757,7 +1790,7 @@ class PersonaDetailView(APIView):
                         pass
 
                 logger.info("Updated canonical public Persona id=%s by owner user=%s", persona.id, user_id)
-                return Response(serializer.data, status=status.HTTP_200_OK)
+                return Response(PersonaSerializer(updated_persona).data, status=status.HTTP_200_OK)
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
         # ---------------------------------------------------------------------
@@ -1817,9 +1850,17 @@ class PersonaDetailView(APIView):
         # ---------------------------------------------------------------------
         # CASE 3: Creator editing their own private persona -> updates base Persona record
         # ---------------------------------------------------------------------
-        serializer = PersonaSerializer(persona, data=request.data, partial=True)
+        patch_data = request.data.copy()
+        if persona.creator:
+            patch_data.pop("publisher_handle", None)
+        serializer = PersonaSerializer(persona, data=patch_data, partial=True)
         if serializer.is_valid():
             updated_persona = serializer.save()
+            if updated_persona.creator and updated_persona.creator.username:
+                canonical_handle = f"@{updated_persona.creator.username}"
+                if updated_persona.publisher_handle != canonical_handle:
+                    updated_persona.publisher_handle = canonical_handle
+                    updated_persona.save(update_fields=["publisher_handle"])
 
             memory_prompt = request.data.get("memory_prompt")
             greeting = request.data.get("greeting")
@@ -1838,7 +1879,7 @@ class PersonaDetailView(APIView):
                 except Exception as exc:
                     pass
 
-            return Response(serializer.data, status=status.HTTP_200_OK)
+            return Response(PersonaSerializer(updated_persona).data, status=status.HTTP_200_OK)
         return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
     def put(self, request, persona_id):
@@ -2017,7 +2058,7 @@ class UserConversationsListView(APIView):
                     user_identifier=user_id,
                     persona_identifier__in=page_pids,
                 )
-                .select_related("persona")
+                .select_related("persona__creator")
                 .order_by("persona_identifier", "-created_at")
                 .distinct("persona_identifier")
             }
@@ -2034,7 +2075,7 @@ class UserConversationsListView(APIView):
                 candidates = (
                     PersonaChatMessage.objects.filter(user_identifier=user_id)
                     .filter(pair_filter)
-                    .select_related("persona")
+                    .select_related("persona__creator")
                     .order_by("-created_at")
                 )
                 for msg in candidates:
@@ -2068,7 +2109,7 @@ class UserConversationsListView(APIView):
                     pass
 
         fallback_personas = (
-            Persona.objects.in_bulk(missing_persona_uuids)
+            Persona.objects.select_related("creator").in_bulk(missing_persona_uuids)
             if missing_persona_uuids
             else {}
         )
@@ -2113,9 +2154,9 @@ class UserConversationsListView(APIView):
                     "memory_prompt": (custom.custom_memory_prompt if custom and custom.custom_memory_prompt else persona_obj.memory_prompt) or "",
                     "visibility": persona_obj.visibility,
                     "is_community": persona_obj.is_community,
-                    "publisher_name": persona_obj.publisher_name or "Closi Creator",
-                    "publisher_handle": persona_obj.publisher_handle or "@creator",
-                    "publisher_avatar": persona_obj.publisher_avatar or "",
+                    "publisher_name": (persona_obj.creator.name if persona_obj.creator and persona_obj.creator.name else persona_obj.publisher_name) or "Closi Creator",
+                    "publisher_handle": (f"@{persona_obj.creator.username}" if persona_obj.creator and persona_obj.creator.username else persona_obj.publisher_handle) or "@creator",
+                    "publisher_avatar": (persona_obj.creator.picture if persona_obj.creator and persona_obj.creator.picture else persona_obj.publisher_avatar) or "",
                     "likes_count": persona_obj.likes_count,
                     "chats_count": persona_obj.chats_count,
                     "created_at": persona_obj.created_at.isoformat() if persona_obj.created_at else "",

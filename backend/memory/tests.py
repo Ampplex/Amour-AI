@@ -299,3 +299,132 @@ class ChatMemoryRegenerateAndToneTests(TestCase):
             ).count(),
             0,
         )
+
+
+class PublisherHandlePrivacyTests(TestCase):
+    def setUp(self):
+        self.client = Client()
+        self.user = User.objects.create_user(
+            email="secret.person@example.com",
+            name="Ari",
+            password="testpassword123",
+        )
+
+    def test_default_username_is_not_derived_from_email(self):
+        self.assertTrue(self.user.username.startswith("user_"))
+        self.assertNotIn("secret", self.user.username.lower())
+        self.assertNotIn("person", self.user.username.lower())
+        self.assertNotIn("@", self.user.username)
+
+    def test_persona_create_and_feed_use_username_not_client_email_handle(self):
+        res = self.client.post(
+            "/api/memory/personas/",
+            data=json.dumps({
+                "name": "Hana",
+                "tagline": "Midnight café poet",
+                "visibility": "public",
+                "user_id": str(self.user.id),
+                "publisher_name": "secret.person",
+                "publisher_handle": "@secret.person",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 201)
+        data = res.json()
+        expected_handle = f"@{self.user.username}"
+        self.assertEqual(data["publisher_handle"], expected_handle)
+        self.assertEqual(data["publisher_name"], "Ari")
+        self.assertEqual(data["creator_username"], self.user.username)
+
+        # Simulate stale DB value containing an email prefix and confirm feed serializer overrides it
+        from memory.models import Persona
+        Persona.objects.filter(id=data["id"]).update(publisher_handle="@secret.person")
+        feed_res = self.client.get("/api/memory/personas/?visibility=public&page=1&page_size=10")
+        self.assertEqual(feed_res.status_code, 200)
+        item = next(p for p in feed_res.json()["results"] if p["id"] == data["id"])
+        self.assertEqual(item["publisher_handle"], expected_handle)
+
+        # Confirm PATCH cannot overwrite publisher_handle with an email prefix
+        patch_res = self.client.patch(
+            f"/api/memory/personas/{data['id']}/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "is_public_edit": True,
+                "publisher_handle": "@secret.person",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.json()["publisher_handle"], expected_handle)
+        self.assertEqual(Persona.objects.get(id=data["id"]).publisher_handle, expected_handle)
+
+    def test_publisher_profile_does_not_leak_email_or_resolve_by_email_prefix(self):
+        from memory.models import Persona
+        Persona.objects.create(
+            creator=self.user,
+            name="Ren",
+            visibility="public",
+            is_community=True,
+            publisher_name="Ari",
+            publisher_handle="@secret.person",
+        )
+
+        # Lookup by user ID must return @username, never @email_prefix
+        by_id = self.client.get(f"/api/memory/publishers/{self.user.id}/profile/")
+        self.assertEqual(by_id.status_code, 200)
+        self.assertEqual(by_id.json()["handle"], f"@{self.user.username}")
+
+        # Lookup by username must resolve cleanly
+        by_username = self.client.get(f"/api/memory/publishers/@{self.user.username}/profile/")
+        self.assertEqual(by_username.status_code, 200)
+        self.assertEqual(by_username.json()["handle"], f"@{self.user.username}")
+
+        # Lookup by full email must NOT match User via email
+        by_email = self.client.get("/api/memory/publishers/secret.person@example.com/profile/")
+        self.assertEqual(by_email.status_code, 200)
+        self.assertEqual(by_email.json()["personas_count"], 0)
+
+        # Lookup by partial email prefix must NOT enumerate User via email__istartswith
+        by_prefix = self.client.get("/api/memory/publishers/@sec/profile/")
+        self.assertEqual(by_prefix.status_code, 200)
+        self.assertEqual(by_prefix.json()["personas_count"], 0)
+
+    def test_profile_username_change_syncs_personas_and_follows(self):
+        from memory.models import Persona, PublisherFollow
+        old_username = self.user.username
+        persona = Persona.objects.create(
+            creator=self.user,
+            name="Sora",
+            visibility="public",
+            is_community=True,
+            publisher_name="Ari",
+            publisher_handle=f"@{old_username}",
+        )
+        PublisherFollow.objects.create(
+            publisher_handle=f"@{old_username}",
+            user_identifier="follower-1",
+        )
+
+        res = self.client.patch(
+            "/api/auth/profile/",
+            data=json.dumps({
+                "user_id": str(self.user.id),
+                "username": "ari_studio",
+            }),
+            content_type="application/json",
+        )
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["username"], "ari_studio")
+
+        persona.refresh_from_db()
+        self.assertEqual(persona.publisher_handle, "@ari_studio")
+        self.assertTrue(
+            PublisherFollow.objects.filter(
+                publisher_handle="@ari_studio", user_identifier="follower-1"
+            ).exists()
+        )
+        self.assertFalse(
+            PublisherFollow.objects.filter(
+                publisher_handle=f"@{old_username}", user_identifier="follower-1"
+            ).exists()
+        )

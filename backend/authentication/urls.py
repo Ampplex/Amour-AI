@@ -1,6 +1,7 @@
 from django.urls import path
 from .views import (
     GoogleAuthView,
+    UsernameAvailabilityView,
     SignupView,
     ConfirmEmailView,
     WebVerifyEmailView,
@@ -23,6 +24,7 @@ from .views import (
 
 urlpatterns = [
     path("google/", GoogleAuthView.as_view(), name="auth-google"),
+    path("check-username/", UsernameAvailabilityView.as_view(), name="auth-check-username"),
     path("signup/", SignupView.as_view(), name="auth-signup"),
     path("confirm-email/", ConfirmEmailView.as_view(), name="auth-confirm-email"),
     path("verify-email/", WebVerifyEmailView.as_view(), name="auth-web-verify-email"),

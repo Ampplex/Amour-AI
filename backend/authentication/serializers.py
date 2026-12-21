@@ -104,6 +104,7 @@ class SignupSerializer(serializers.Serializer):
     name = serializers.CharField(max_length=255)
     email = serializers.EmailField()
     password = serializers.CharField(min_length=6, write_only=True)
+    username = serializers.CharField(max_length=64, required=False, allow_blank=True)
 
 class LoginSerializer(serializers.Serializer):
     email = serializers.EmailField()
