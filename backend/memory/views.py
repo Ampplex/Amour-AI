@@ -1632,7 +1632,8 @@ class PersonaTagListView(APIView):
         pinned_order = Case(
             When(slug="romance", then=Value(0)),
             When(slug="boyfriend", then=Value(1)),
-            default=Value(2),
+            When(slug="mafia", then=Value(2)),
+            default=Value(3),
             output_field=IntegerField(),
         )
         scope = (request.query_params.get("scope") or "public").strip().lower()
