@@ -269,6 +269,7 @@ export async function savePersonaToRoster(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         name: item.name,
+        age: item.age,
         tagline: item.tagline,
         border_color: item.border_color,
         image_url: item.image_url,
