@@ -289,6 +289,10 @@ def _call_bedrock_model(
     temperature: float,
     frequency_penalty: float = 0.0,
     presence_penalty: float = 0.0,
+    purpose: str = "chat",
+    user_id: str | None = None,
+    persona_id: str | None = None,
+    persona_name: str | None = None,
 ) -> str | None:
     """Call one Bedrock Converse model and record its usage or failure."""
     attempt_started_at = None
@@ -332,12 +336,16 @@ def _call_bedrock_model(
         record_llm_request(
             provider="bedrock",
             model=model_id,
+            purpose=purpose,
             status="success" if raw_text else "error",
             duration_ms=int(duration * 1000),
             input_tokens=input_tokens,
             output_tokens=output_tokens,
             response_status=metadata.get("HTTPStatusCode"),
             error_type="" if raw_text else "EmptyResponse",
+            user_id=user_id,
+            persona_id=persona_id,
+            persona_name=persona_name,
         )
         attempt_recorded = True
         logger.info(
@@ -358,9 +366,13 @@ def _call_bedrock_model(
             record_llm_request(
                 provider="bedrock",
                 model=model_id,
+                purpose=purpose,
                 status="rate_limited" if is_rate_limited else "error",
                 duration_ms=int((time.time() - attempt_started_at) * 1000),
                 error_type=err_code or type(exc).__name__,
+                user_id=user_id,
+                persona_id=persona_id,
+                persona_name=persona_name,
             )
         if is_rate_limited:
             cooldown = record_model_rate_limit(
@@ -380,9 +392,13 @@ def _call_bedrock_model(
             record_llm_request(
                 provider="bedrock",
                 model=model_id,
+                purpose=purpose,
                 status="error",
                 duration_ms=int((time.time() - attempt_started_at) * 1000),
                 error_type=type(exc).__name__,
+                user_id=user_id,
+                persona_id=persona_id,
+                persona_name=persona_name,
             )
         logger.exception("Unexpected error calling Bedrock model %s: %s", model_id, type(exc).__name__)
     return None
@@ -397,6 +413,10 @@ def _call_bedrock_models(
     temperature: float,
     frequency_penalty: float = 0.0,
     presence_penalty: float = 0.0,
+    purpose: str = "chat",
+    user_id: str | None = None,
+    persona_id: str | None = None,
+    persona_name: str | None = None,
 ) -> tuple[str | None, str | None]:
     """Try Bedrock model IDs in order, skipping models in cooldown."""
     region = _bedrock_region_from_endpoint(endpoint)
@@ -413,6 +433,10 @@ def _call_bedrock_models(
             temperature=temperature,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
+            purpose=purpose,
+            user_id=user_id,
+            persona_id=persona_id,
+            persona_name=persona_name,
         )
         if raw_text:
             return raw_text, model_id
@@ -430,6 +454,10 @@ def _post_openai_compatible_completion(
     temperature: float,
     frequency_penalty: float,
     presence_penalty: float,
+    purpose: str = "chat",
+    user_id: str | None = None,
+    persona_id: str | None = None,
+    persona_name: str | None = None,
 ) -> tuple[str, str | float | None]:
     """Execute one OpenAI/Groq completion attempt and record usage/429 observability."""
     key_id = api_key_attempt[-8:] if len(api_key_attempt) >= 8 else api_key_attempt
@@ -457,11 +485,15 @@ def _post_openai_compatible_completion(
         record_llm_request(
             provider=provider,
             model=current_model,
+            purpose=purpose,
             status="rate_limited",
             duration_ms=int(duration * 1000),
             response_status=resp.status_code,
             error_type="RateLimit",
             rate_limit_headers=resp.headers,
+            user_id=user_id,
+            persona_id=persona_id,
+            persona_name=persona_name,
         )
         cd = record_model_rate_limit(llm_base_url, cooldown_key, resp.headers)
         logger.warning(
@@ -476,11 +508,15 @@ def _post_openai_compatible_completion(
         record_llm_request(
             provider=provider,
             model=current_model,
+            purpose=purpose,
             status="error",
             duration_ms=int(duration * 1000),
             response_status=resp.status_code,
             error_type="HTTPError",
             rate_limit_headers=resp.headers,
+            user_id=user_id,
+            persona_id=persona_id,
+            persona_name=persona_name,
         )
         logger.warning(
             "Model %s returned HTTP %s with key ...%s: %s",
@@ -502,6 +538,7 @@ def _post_openai_compatible_completion(
     record_llm_request(
         provider=provider,
         model=current_model,
+        purpose=purpose,
         status="success" if raw_text else "error",
         duration_ms=int(duration * 1000),
         input_tokens=input_tokens,
@@ -509,6 +546,9 @@ def _post_openai_compatible_completion(
         response_status=resp.status_code,
         error_type="" if raw_text else "EmptyResponse",
         rate_limit_headers=resp.headers,
+        user_id=user_id,
+        persona_id=persona_id,
+        persona_name=persona_name,
     )
     logger.info(
         "Model %s responded in %.2fs (%s chars) via key ...%s",
@@ -531,6 +571,10 @@ def _call_openai_compatible_with_keys(
     temperature: float,
     frequency_penalty: float,
     presence_penalty: float,
+    purpose: str = "chat",
+    user_id: str | None = None,
+    persona_id: str | None = None,
+    persona_name: str | None = None,
 ) -> tuple[str | None, bool]:
     """Try keys in configured priority order and report whether any hit a rate limit."""
     ordered_keys = list(api_keys)
@@ -564,6 +608,10 @@ def _call_openai_compatible_with_keys(
                 temperature=temperature,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                purpose=purpose,
+                user_id=user_id,
+                persona_id=persona_id,
+                persona_name=persona_name,
             )
             if outcome == "ok" and isinstance(result, str):
                 with _COOLDOWN_LOCK:
@@ -595,6 +643,10 @@ def call_llm(
     temperature: float = 0.88,
     frequency_penalty: float = 0.5,
     presence_penalty: float = 0.5,
+    purpose: str = "chat",
+    user_id: str | None = None,
+    persona_id: str | None = None,
+    persona_name: str | None = None,
 ) -> tuple[str | None, str | None]:
     """
     Direct LLM call with fallback model chain.
@@ -621,6 +673,10 @@ def call_llm(
             temperature=temperature,
             frequency_penalty=frequency_penalty,
             presence_penalty=presence_penalty,
+            purpose=purpose,
+            user_id=user_id,
+            persona_id=persona_id,
+            persona_name=persona_name,
         )
 
     groq_was_rate_limited = False
@@ -645,6 +701,10 @@ def call_llm(
                 temperature=temperature,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                purpose=purpose,
+                user_id=user_id,
+                persona_id=persona_id,
+                persona_name=persona_name,
             )
         except Exception as exc:
             logger.exception("Unexpected error calling LLM model %s: %s", current_model, type(exc).__name__)
@@ -676,6 +736,10 @@ def call_llm(
                 temperature=temperature,
                 frequency_penalty=frequency_penalty,
                 presence_penalty=presence_penalty,
+                purpose=purpose,
+                user_id=user_id,
+                persona_id=persona_id,
+                persona_name=persona_name,
             )
 
     return None, None

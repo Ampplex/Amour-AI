@@ -349,6 +349,9 @@ def generate_companion_reply(
     regenerate_direction: str = "",
     response_style: str = "unspecified",
     custom_style_instruction: str = "",
+    metric_user_id: str | None = None,
+    metric_persona_id: str | None = None,
+    metric_persona_name: str | None = None,
 ) -> dict:
     """
     Single-prompt AI persona response generation.
@@ -540,12 +543,21 @@ def generate_companion_reply(
             freq_pen = 0.25
             pres_pen = 0.25
 
+        metric_purpose = (
+            "regenerate"
+            if is_regenerate
+            else ("continue" if is_autonomous else "chat")
+        )
         raw_text, attempt_model = call_llm(
             messages=messages,
             max_tokens=target_max_tokens,
             temperature=temp,
             frequency_penalty=freq_pen,
             presence_penalty=pres_pen,
+            purpose=metric_purpose,
+            user_id=metric_user_id,
+            persona_id=metric_persona_id,
+            persona_name=metric_persona_name or persona_name,
         )
         if not raw_text:
             break

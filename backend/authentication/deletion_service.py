@@ -235,11 +235,18 @@ def delete_user_account_and_memories(user_or_id_or_email: Any) -> Dict[str, Any]
         ).delete()
         report["postgres"]["persona_likes_deleted"] = del_likes[0]
 
-        # 7. User-created Personas
+        # 7. Anonymize LLM telemetry rows (preserve aggregate usage while removing user identity)
+        from response_generator.models import LLMRequestMetric
+        anon_metrics = LLMRequestMetric.objects.filter(
+            Q(user=user) | Q(user_identifier=user_id) | Q(user_identifier=email)
+        ).update(user=None, user_identifier="")
+        report["postgres"]["llm_metrics_anonymized"] = anon_metrics
+
+        # 8. User-created Personas
         del_personas = Persona.objects.filter(creator=user).delete()
         report["postgres"]["personas_deleted"] = del_personas[0]
 
-        # 8. User Account itself
+        # 9. User Account itself
         del_user = user.delete()
         report["postgres"]["user_deleted"] = del_user[0]
 

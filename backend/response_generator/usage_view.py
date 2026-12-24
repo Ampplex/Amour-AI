@@ -1,5 +1,6 @@
 from datetime import datetime, time, timedelta
 
+from django.contrib.auth import get_user_model
 from django.db.models import Avg, Count, Q, Sum
 from django.db.models.functions import TruncDate, TruncHour
 from django.http import JsonResponse
@@ -10,6 +11,8 @@ from django.views.decorators.cache import never_cache
 
 from authentication.console_auth import is_console_authorized
 from .models import LLMRequestMetric
+
+User = get_user_model()
 
 
 @method_decorator(never_cache, name="dispatch")
@@ -174,29 +177,132 @@ class LLMUsageView(View):
                 quota_snapshots.append(metric)
         quota_snapshots.sort(key=lambda item: item["observed_at"], reverse=True)
 
-        recent_requests = list(
-            LLMRequestMetric.objects.filter(created_at__gte=since_24h)
-            .order_by("-created_at")
-            .values(
-                "created_at",
-                "provider",
-                "model",
-                "purpose",
-                "status",
-                "duration_ms",
-                "input_tokens",
-                "output_tokens",
-                "response_status",
-                "error_type",
-            )[:30]
+        recent_window = (request.GET.get("recent_window") or "24h").strip().lower()
+        if recent_window not in ("24h", "7d", "30d", "all"):
+            recent_window = "24h"
+        try:
+            recent_limit = int(request.GET.get("recent_limit") or 50)
+        except (TypeError, ValueError):
+            recent_limit = 50
+        recent_limit = max(10, min(200, recent_limit))
+        search = (request.GET.get("search") or "").strip()
+
+        recent_qs = LLMRequestMetric.objects.select_related("user", "persona").only(
+            "created_at",
+            "provider",
+            "model",
+            "purpose",
+            "status",
+            "duration_ms",
+            "input_tokens",
+            "output_tokens",
+            "response_status",
+            "error_type",
+            "user_identifier",
+            "persona_identifier",
+            "persona_name",
+            "user__id",
+            "user__name",
+            "user__email",
+            "user__username",
+            "persona__id",
+            "persona__name",
+            "persona__visibility",
         )
-        for metric in recent_requests:
-            metric["created_at"] = metric["created_at"].isoformat()
+        if recent_window == "24h":
+            recent_qs = recent_qs.filter(created_at__gte=since_24h)
+        elif recent_window == "7d":
+            recent_qs = recent_qs.filter(created_at__gte=since_7d)
+        elif recent_window == "30d":
+            recent_qs = recent_qs.filter(created_at__gte=now - timedelta(days=30))
+
+        if search:
+            recent_qs = recent_qs.filter(
+                Q(user_identifier__icontains=search)
+                | Q(user__name__icontains=search)
+                | Q(user__email__icontains=search)
+                | Q(user__username__icontains=search)
+                | Q(persona_identifier__icontains=search)
+                | Q(persona_name__icontains=search)
+                | Q(persona__name__icontains=search)
+                | Q(model__icontains=search)
+                | Q(provider__icontains=search)
+                | Q(purpose__icontains=search)
+                | Q(error_type__icontains=search)
+            )
+
+        recent_total = recent_qs.count()
+        recent_objs = list(recent_qs.order_by("-created_at")[:recent_limit])
+
+        fallback_user_ids = {
+            obj.user_identifier
+            for obj in recent_objs
+            if obj.user_id is None
+            and obj.user_identifier
+            and obj.user_identifier.strip().lower() not in ("guest", "anonymous")
+        }
+        fallback_users = {}
+        if fallback_user_ids:
+            fallback_users = {
+                str(u["id"]): u
+                for u in User.objects.filter(id__in=fallback_user_ids).values(
+                    "id", "name", "email", "username"
+                )
+            }
+
+        recent_requests = []
+        for obj in recent_objs:
+            uid = (obj.user_identifier or "").strip()
+            user_is_guest = uid.lower() in ("guest", "anonymous")
+            u_name = ""
+            u_email = ""
+            u_username = ""
+            if obj.user is not None:
+                u_name = obj.user.name or ""
+                u_email = obj.user.email or ""
+                u_username = obj.user.username or ""
+            elif uid in fallback_users:
+                fu = fallback_users[uid]
+                u_name = fu.get("name") or ""
+                u_email = fu.get("email") or ""
+                u_username = fu.get("username") or ""
+
+            p_name = ""
+            p_visibility = ""
+            if obj.persona is not None:
+                p_name = obj.persona.name or obj.persona_name or ""
+                p_visibility = obj.persona.visibility or ""
+            else:
+                p_name = obj.persona_name or ""
+
+            recent_requests.append({
+                "created_at": obj.created_at.isoformat(),
+                "provider": obj.provider,
+                "model": obj.model,
+                "purpose": obj.purpose,
+                "status": obj.status,
+                "duration_ms": obj.duration_ms,
+                "input_tokens": obj.input_tokens,
+                "output_tokens": obj.output_tokens,
+                "response_status": obj.response_status,
+                "error_type": obj.error_type,
+                "user_id": uid,
+                "user_name": u_name,
+                "user_email": u_email,
+                "user_username": u_username,
+                "user_is_guest": user_is_guest,
+                "persona_id": (obj.persona_identifier or "").strip(),
+                "persona_name": p_name,
+                "persona_visibility": p_visibility,
+            })
 
         response = JsonResponse({
             "generated_at": now.isoformat(),
             "timezone": str(current_tz),
             "window_start": since_24h.isoformat(),
+            "recent_window": recent_window,
+            "recent_limit": recent_limit,
+            "recent_total": recent_total,
             "summary": {
                 key: (round(value, 1) if key == "average_latency_ms" and value is not None else value or 0)
                 for key, value in summary.items()

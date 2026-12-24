@@ -1,4 +1,5 @@
 import logging
+import uuid
 
 logger = logging.getLogger("amour.llm_observability")
 
@@ -12,6 +13,51 @@ def _read_int(values: dict, *keys: str) -> int | None:
             except (TypeError, ValueError):
                 continue
     return None
+
+
+def _resolve_attribution(
+    user_id: str | None,
+    persona_id: str | None,
+    persona_name: str | None,
+) -> dict:
+    clean_user_id = str(user_id or "").strip()[:128]
+    clean_persona_id = str(persona_id or "").strip()[:128]
+    clean_persona_name = str(persona_name or "").strip()[:120]
+
+    resolved_user_id = None
+    if clean_user_id and clean_user_id.lower() != "guest":
+        try:
+            from django.contrib.auth import get_user_model
+
+            User = get_user_model()
+            if User.objects.filter(id=clean_user_id).exists():
+                resolved_user_id = clean_user_id
+        except Exception:
+            resolved_user_id = None
+
+    resolved_persona_id = None
+    if clean_persona_id:
+        try:
+            parsed_uuid = uuid.UUID(clean_persona_id)
+            from memory.models import Persona
+
+            row = Persona.objects.filter(id=parsed_uuid).values_list("id", "name").first()
+            if row:
+                resolved_persona_id = row[0]
+                if not clean_persona_name and row[1]:
+                    clean_persona_name = str(row[1]).strip()[:120]
+        except (ValueError, TypeError):
+            resolved_persona_id = None
+        except Exception:
+            resolved_persona_id = None
+
+    return {
+        "user_id": resolved_user_id,
+        "user_identifier": clean_user_id,
+        "persona_id": resolved_persona_id,
+        "persona_identifier": clean_persona_id,
+        "persona_name": clean_persona_name,
+    }
 
 
 def extract_token_usage(usage: dict | None) -> tuple[int | None, int | None]:
@@ -48,11 +94,15 @@ def record_llm_request(
     response_status: int | None = None,
     error_type: str = "",
     rate_limit_headers=None,
+    user_id: str | None = None,
+    persona_id: str | None = None,
+    persona_name: str | None = None,
 ) -> None:
-    """Persist metadata only; prompts, completions, and user identifiers are never recorded."""
+    """Persist metadata and user/persona attribution only; prompts and completions are never recorded."""
     try:
         from .models import LLMRequestMetric
 
+        attribution = _resolve_attribution(user_id, persona_id, persona_name)
         LLMRequestMetric.objects.create(
             provider=provider[:32],
             model=model[:255],
@@ -63,6 +113,7 @@ def record_llm_request(
             output_tokens=output_tokens,
             response_status=response_status,
             error_type=error_type[:128],
+            **attribution,
             **extract_rate_limit_headers(rate_limit_headers),
         )
     except Exception:

@@ -1,3 +1,4 @@
+from django.conf import settings
 from django.db import models
 
 
@@ -13,6 +14,23 @@ class LLMRequestMetric(models.Model):
     model = models.CharField(max_length=255, db_index=True)
     purpose = models.CharField(max_length=32, default="chat")
     status = models.CharField(max_length=16, choices=STATUS_CHOICES, db_index=True)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="llm_request_metrics",
+    )
+    user_identifier = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    persona = models.ForeignKey(
+        "memory.Persona",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="llm_request_metrics",
+    )
+    persona_identifier = models.CharField(max_length=128, blank=True, default="", db_index=True)
+    persona_name = models.CharField(max_length=120, blank=True, default="", db_index=True)
     duration_ms = models.PositiveIntegerField(default=0)
     input_tokens = models.PositiveIntegerField(null=True, blank=True)
     output_tokens = models.PositiveIntegerField(null=True, blank=True)
@@ -35,5 +53,13 @@ class LLMRequestMetric(models.Model):
             models.Index(
                 fields=["status", "created_at"],
                 name="llm_metric_status_time_idx",
+            ),
+            models.Index(
+                fields=["persona_identifier", "created_at"],
+                name="llm_metric_persona_time_idx",
+            ),
+            models.Index(
+                fields=["user_identifier", "created_at"],
+                name="llm_metric_user_time_idx",
             ),
         ]

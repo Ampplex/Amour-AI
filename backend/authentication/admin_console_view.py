@@ -202,6 +202,18 @@ class AdminConsoleWebView(View):
         llm_requests_24h = LLMRequestMetric.objects.filter(
             created_at__gte=timezone.now() - timedelta(hours=24)
         ).count()
+        active_users_7d = (
+            PersonaChatMessage.objects.filter(
+                sender="user",
+                created_at__gte=timezone.now() - timedelta(days=7),
+            )
+            .exclude(user_identifier="")
+            .exclude(user_identifier__iexact="guest")
+            .exclude(user_identifier__iexact="anonymous")
+            .values("user_identifier")
+            .distinct()
+            .count()
+        )
 
         html = f"""<!DOCTYPE html>
 <html lang="en" class="dark">
@@ -291,6 +303,12 @@ class AdminConsoleWebView(View):
         <span>Users</span>
         <span class="tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300" id="tab-count-users">{total_users}</span>
         <span class="tab-indicator absolute inset-x-0 bottom-0 h-0.5 bg-white"></span>
+      </button>
+      <button type="button" onclick="switchTab('analytics')" id="tab-btn-analytics" class="tab-btn relative px-3 py-2.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-2 whitespace-nowrap transition">
+        <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 19h16M7 15v-4m5 4V7m5 8v-6"/></svg>
+        <span>Usage &amp; Retention</span>
+        <span class="tabular-nums text-[10px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300" id="tab-count-analytics">{active_users_7d}</span>
+        <span class="tab-indicator hidden absolute inset-x-0 bottom-0 h-0.5 bg-white"></span>
       </button>
       <button type="button" onclick="switchTab('reports')" id="tab-btn-reports" class="tab-btn relative px-3 py-2.5 text-xs font-medium text-zinc-400 hover:text-zinc-200 inline-flex items-center gap-2 whitespace-nowrap transition">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v4m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z"/></svg>
@@ -405,7 +423,177 @@ class AdminConsoleWebView(View):
       </div>
     </section>
 
-    <!-- TAB 2: MODERATION REPORTS -->
+    <!-- TAB 2: USAGE & RETENTION ANALYTICS -->
+    <section id="tab-analytics" class="hidden space-y-4">
+      <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-semibold text-white">Usage &amp; retention analytics</h2>
+          <p class="text-xs text-zinc-400 mt-0.5">Track top personas, repeat active days, and returning users from real chat activity.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="inline-flex items-center p-0.5 rounded-lg bg-surface-panel border border-surface-border text-[11px]" role="tablist" aria-label="Analytics range">
+            <button type="button" data-analytics-range="24h" onclick="setAnalyticsRange('24h')" class="analytics-range-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition">24h</button>
+            <button type="button" data-analytics-range="7d" onclick="setAnalyticsRange('7d')" class="analytics-range-btn px-2.5 py-1 rounded-md font-medium bg-zinc-800 text-white transition">7d</button>
+            <button type="button" data-analytics-range="30d" onclick="setAnalyticsRange('30d')" class="analytics-range-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition">30d</button>
+            <button type="button" data-analytics-range="all" onclick="setAnalyticsRange('all')" class="analytics-range-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition">All</button>
+          </div>
+          <span id="analytics-sync-status" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-panel text-[11px] text-zinc-400 tabular-nums">
+            <span id="analytics-sync-dot" class="w-1.5 h-1.5 rounded-full bg-zinc-500"></span>
+            <span id="analytics-sync-text">Not synced yet</span>
+          </span>
+          <button type="button" id="analytics-refresh-btn" onclick="loadAnalytics(true)" class="shrink-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-surface-border bg-surface-panel hover:bg-surface-hover disabled:opacity-50 disabled:cursor-not-allowed text-xs font-medium text-zinc-300 transition">
+            <svg id="analytics-refresh-icon" class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h5M20 20v-5h-5M5.6 18.4A9 9 0 0019.9 13M18.4 5.6A9 9 0 004.1 11"/></svg>
+            <span id="analytics-refresh-label">Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="analytics-error-banner" class="hidden px-3.5 py-2.5 rounded-lg border border-rose-500/30 bg-rose-950/50 text-xs text-rose-200 flex items-center justify-between gap-3" role="alert">
+        <span id="analytics-error-text">Unable to refresh analytics.</span>
+        <button type="button" onclick="loadAnalytics(true)" class="shrink-0 px-2.5 py-1 rounded border border-rose-500/40 hover:bg-rose-900/50 text-[11px] font-medium text-rose-100">Retry</button>
+      </div>
+
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400" id="an-active-label">Active Users · 7d</p>
+          <p id="an-active" class="text-2xl font-semibold mt-1.5 text-white tabular-nums">—</p>
+          <p id="an-active-breakdown" class="mt-1.5 text-[11px] text-zinc-500 tabular-nums">Waiting for data</p>
+        </div>
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400" id="an-returning-label">Returning · 7d</p>
+          <p id="an-returning" class="text-2xl font-semibold mt-1.5 text-emerald-400 tabular-nums">—</p>
+          <p id="an-returning-breakdown" class="mt-1.5 text-[11px] text-zinc-500 tabular-nums">2+ active days or prior visit</p>
+        </div>
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400">All-Time Returning</p>
+          <p id="an-returning-all" class="text-2xl font-semibold mt-1.5 text-white tabular-nums">—</p>
+          <p id="an-returning-all-breakdown" class="mt-1.5 text-[11px] text-zinc-500 tabular-nums">Users active on 2+ days</p>
+        </div>
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400" id="an-messages-label">User Messages · 7d</p>
+          <p id="an-messages" class="text-2xl font-semibold mt-1.5 text-white tabular-nums">—</p>
+          <p id="an-messages-breakdown" class="mt-1.5 text-[11px] text-zinc-500 tabular-nums">Waiting for data</p>
+        </div>
+        <div class="p-4 rounded-xl bg-surface-panel border border-surface-border">
+          <p class="text-[11px] font-medium text-zinc-400">Power Users (3+d)</p>
+          <p id="an-power" class="text-2xl font-semibold mt-1.5 text-white tabular-nums">—</p>
+          <p id="an-power-breakdown" class="mt-1.5 text-[11px] text-zinc-500 tabular-nums">Avg active days</p>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div class="lg:col-span-2 rounded-xl border border-surface-border bg-surface-panel p-4 flex flex-col">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="text-xs font-semibold text-white">Daily active users · new vs. returning</h3>
+              <p id="an-daily-subtitle" class="text-[11px] text-zinc-500 mt-0.5">Users returning on a day after their first chat</p>
+            </div>
+            <span id="an-tz-label" class="text-[10px] font-mono text-zinc-500">IST</span>
+          </div>
+          <div id="an-daily-chart" class="w-full min-h-[210px] flex items-center justify-center text-xs text-zinc-500">Waiting for analytics</div>
+          <div id="an-daily-legend" class="mt-3 pt-2.5 border-t border-surface-border flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-400">
+            <div class="flex flex-wrap items-center gap-4">
+              <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-zinc-400"></span>New users</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-500"></span>Returning users</span>
+            </div>
+            <span id="an-daily-peak" class="tabular-nums text-zinc-500"></span>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-surface-border bg-surface-panel p-4 flex flex-col space-y-4">
+          <div>
+            <h3 class="text-xs font-semibold text-white">Return rate cohorts</h3>
+            <p class="text-[11px] text-zinc-500 mt-0.5">Came back on or after Day N</p>
+          </div>
+          <div id="an-retention-bars" class="space-y-3 text-xs text-zinc-400">Waiting for analytics</div>
+          <div class="pt-3 border-t border-surface-border space-y-2">
+            <h4 class="text-[11px] font-medium text-zinc-300">Active days per user</h4>
+            <div id="an-day-dist" class="space-y-1.5 text-[11px] text-zinc-400">Waiting for analytics</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-xs font-semibold text-white">Most used personas</h3>
+            <p class="text-[11px] text-zinc-500 mt-0.5">Share of top 6 personas · click any persona in the table to inspect its logs</p>
+          </div>
+          <div class="inline-flex items-center p-0.5 rounded-lg bg-surface-base border border-surface-border text-[11px]" role="tablist" aria-label="Persona ranking metric">
+            <button type="button" data-persona-mode="user_messages" onclick="setPersonaChartMode('user_messages')" class="persona-mode-btn px-2.5 py-1 rounded-md font-medium bg-zinc-800 text-white transition">Messages</button>
+            <button type="button" data-persona-mode="unique_users" onclick="setPersonaChartMode('unique_users')" class="persona-mode-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition">Users</button>
+            <button type="button" data-persona-mode="llm_tokens" onclick="setPersonaChartMode('llm_tokens')" class="persona-mode-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition">Tokens</button>
+          </div>
+        </div>
+        <div id="an-persona-chart" class="space-y-3 text-xs text-zinc-400">Waiting for analytics</div>
+      </div>
+
+      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 space-y-3 overflow-x-auto">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-semibold text-white">Persona usage leaderboard</h3>
+            <p class="text-[11px] text-zinc-500 mt-0.5">Messages, unique users, returning users (2+ days), and LLM usage per persona</p>
+          </div>
+          <input type="search" id="an-persona-search" oninput="renderAnalyticsPersonas()" placeholder="Filter personas..." class="w-full sm:w-56 px-3 py-1.5 rounded-lg bg-surface-base border border-surface-border text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition">
+        </div>
+        <table class="w-full text-left text-xs text-zinc-300">
+          <thead class="text-[11px] font-medium text-zinc-500 border-b border-surface-border">
+            <tr>
+              <th class="py-2 pr-2">#</th>
+              <th class="py-2 px-2">Persona</th>
+              <th class="py-2 px-2 text-right">Messages</th>
+              <th class="py-2 px-2 text-right">Users</th>
+              <th class="py-2 px-2 text-right">Returning</th>
+              <th class="py-2 px-2 text-right">LLM Calls</th>
+              <th class="py-2 px-2 text-right">Tokens</th>
+              <th class="py-2 px-2 text-right">Avg ms</th>
+              <th class="py-2 px-2 text-right">Likes</th>
+              <th class="py-2 pl-2 text-right">Last Active</th>
+            </tr>
+          </thead>
+          <tbody id="an-personas-tbody" class="divide-y divide-surface-border">
+            <tr><td colspan="10" class="py-6 text-center text-zinc-500">Waiting for analytics</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 space-y-3 overflow-x-auto">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-semibold text-white">Returning &amp; engaged users</h3>
+            <p class="text-[11px] text-zinc-500 mt-0.5">Click any user to filter their LLM request logs</p>
+          </div>
+          <div class="flex items-center gap-2">
+            <input type="search" id="an-user-search" oninput="renderAnalyticsUsers()" placeholder="Filter users..." class="w-full sm:w-48 px-3 py-1.5 rounded-lg bg-surface-base border border-surface-border text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition">
+            <select id="an-user-status-filter" onchange="renderAnalyticsUsers()" aria-label="Filter by return status" class="px-2.5 py-1.5 rounded-lg bg-surface-base border border-surface-border text-xs text-zinc-300 focus:outline-none focus:border-zinc-500">
+              <option value="all">All Statuses</option>
+              <option value="returning_any">Returning (2+d)</option>
+              <option value="power">Power (3+d)</option>
+              <option value="new">New (1d)</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+        </div>
+        <table class="w-full text-left text-xs text-zinc-300">
+          <thead class="text-[11px] font-medium text-zinc-500 border-b border-surface-border">
+            <tr>
+              <th class="py-2 pr-3">User</th>
+              <th class="py-2 px-2">Status</th>
+              <th class="py-2 px-2 text-right">Active Days</th>
+              <th class="py-2 px-2 text-right">Messages</th>
+              <th class="py-2 px-2 text-right">Personas</th>
+              <th class="py-2 px-2">Favorite Persona</th>
+              <th class="py-2 pl-2 text-right">Last Active</th>
+            </tr>
+          </thead>
+          <tbody id="an-users-tbody" class="divide-y divide-surface-border">
+            <tr><td colspan="7" class="py-6 text-center text-zinc-500">Waiting for analytics</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TAB 3: MODERATION REPORTS -->
     <section id="tab-reports" class="hidden space-y-4">
       <div class="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         <div class="relative flex-1 max-w-md">
@@ -465,7 +653,7 @@ class AdminConsoleWebView(View):
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 class="text-sm font-semibold text-white">LLM usage &amp; provider quota</h2>
-          <p class="text-xs text-zinc-400 mt-0.5">Live request and token metrics plus latest Groq rate-limit headers. No prompts or user identifiers are logged.</p>
+          <p class="text-xs text-zinc-400 mt-0.5">Live request, token, user, and persona attribution metrics plus latest Groq rate-limit headers. Prompts and message contents are never logged.</p>
         </div>
         <div class="flex items-center gap-2 shrink-0">
           <span id="llm-sync-status" class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-panel text-[11px] text-zinc-400 tabular-nums">
@@ -579,17 +767,53 @@ class AdminConsoleWebView(View):
         </table>
       </div>
 
-      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 overflow-x-auto">
-        <div class="flex items-center justify-between mb-3">
-          <h3 class="text-xs font-semibold text-white">Recent attempts · 24h (latest 30)</h3>
-          <span class="text-[10px] text-zinc-500">Manual refresh only</span>
+      <div class="rounded-xl border border-surface-border bg-surface-panel p-4 space-y-3 overflow-x-auto">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <h3 class="text-xs font-semibold text-white">Recent attempts</h3>
+            <span id="llm-recent-meta" class="text-[10px] text-zinc-500 tabular-nums">Waiting for telemetry</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input
+              type="search"
+              id="llm-search-input"
+              placeholder="Filter user, email, persona, model..."
+              oninput="handleLLMSearch()"
+              onkeydown="if (event.key === 'Enter') loadLLMUsage(true)"
+              class="w-full sm:w-56 px-2.5 py-1.5 rounded-lg bg-surface-base border border-surface-border text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-zinc-500 transition"
+            >
+            <select id="llm-window-select" onchange="loadLLMUsage(false)" aria-label="Recent attempts window" class="px-2.5 py-1.5 rounded-lg bg-surface-base border border-surface-border text-xs text-zinc-300 focus:outline-none focus:border-zinc-500">
+              <option value="24h" selected>24h</option>
+              <option value="7d">7 days</option>
+              <option value="30d">30 days</option>
+              <option value="all">All time</option>
+            </select>
+            <select id="llm-limit-select" onchange="loadLLMUsage(false)" aria-label="Recent attempts limit" class="px-2.5 py-1.5 rounded-lg bg-surface-base border border-surface-border text-xs text-zinc-300 focus:outline-none focus:border-zinc-500">
+              <option value="30">30 rows</option>
+              <option value="50" selected>50 rows</option>
+              <option value="100">100 rows</option>
+              <option value="200">200 rows</option>
+            </select>
+            <button type="button" id="llm-clear-search-btn" onclick="clearLLMSearch()" class="hidden px-2.5 py-1.5 rounded-lg border border-surface-border bg-surface-subtle hover:bg-surface-hover text-[11px] font-medium text-zinc-300">Clear</button>
+            <span class="text-[10px] text-zinc-500 whitespace-nowrap">Manual refresh only</span>
+          </div>
         </div>
         <table class="w-full text-left text-xs text-zinc-300">
           <thead class="text-[11px] font-medium text-zinc-500 border-b border-surface-border">
-            <tr><th class="py-2 pr-3">Time</th><th class="py-2 px-2">Provider / Model</th><th class="py-2 px-2">Purpose</th><th class="py-2 px-2">Status</th><th class="py-2 px-2 text-right">Tokens</th><th class="py-2 px-2 text-right">Latency</th><th class="py-2 pl-2">Details</th></tr>
+            <tr>
+              <th class="py-2 pr-3">Time</th>
+              <th class="py-2 px-2">User</th>
+              <th class="py-2 px-2">Persona</th>
+              <th class="py-2 px-2">Provider / Model</th>
+              <th class="py-2 px-2">Purpose</th>
+              <th class="py-2 px-2">Status</th>
+              <th class="py-2 px-2 text-right">Tokens</th>
+              <th class="py-2 px-2 text-right">Latency</th>
+              <th class="py-2 pl-2">Details</th>
+            </tr>
           </thead>
           <tbody id="llm-recent-usage" class="divide-y divide-surface-border">
-            <tr><td colspan="7" class="py-4 text-center text-zinc-500">Waiting for telemetry</td></tr>
+            <tr><td colspan="9" class="py-4 text-center text-zinc-500">Waiting for telemetry</td></tr>
           </tbody>
         </table>
       </div>
@@ -710,9 +934,14 @@ class AdminConsoleWebView(View):
     let currentUsers = [];
     let currentReports = [];
     let activeTab = 'users';
-    const loadedTabs = {{ users: false, reports: false, llm: false }};
+    const loadedTabs = {{ users: false, analytics: false, reports: false, llm: false }};
     let llmRequestSeq = 0;
+    let llmSearchTimeout = null;
     let lastLLMData = null;
+    let analyticsRequestSeq = 0;
+    let analyticsRange = '7d';
+    let personaChartMode = 'user_messages';
+    let lastAnalyticsData = null;
     let hourlyChartMode = 'requests';
     let searchTimeout = null;
     let reportSearchTimeout = null;
@@ -1172,14 +1401,15 @@ class AdminConsoleWebView(View):
     }});
 
     function switchTab(tab, updateHash = true) {{
-      if (!['users', 'reports', 'llm'].includes(tab)) tab = 'users';
+      if (!['users', 'analytics', 'reports', 'llm'].includes(tab)) tab = 'users';
       hideChartTooltip();
       activeTab = tab;
       document.getElementById('tab-users').classList.toggle('hidden', tab !== 'users');
+      document.getElementById('tab-analytics').classList.toggle('hidden', tab !== 'analytics');
       document.getElementById('tab-reports').classList.toggle('hidden', tab !== 'reports');
       document.getElementById('tab-llm').classList.toggle('hidden', tab !== 'llm');
 
-      ['users', 'reports', 'llm'].forEach(t => {{
+      ['users', 'analytics', 'reports', 'llm'].forEach(t => {{
         const btn = document.getElementById(`tab-btn-${{t}}`);
         if (!btn) return;
         const indicator = btn.querySelector('.tab-indicator');
@@ -1197,8 +1427,404 @@ class AdminConsoleWebView(View):
         history.replaceState(null, '', `#${{tab}}`);
       }}
       if (tab === 'llm' && !loadedTabs.llm) loadLLMUsage();
+      if (tab === 'analytics' && !loadedTabs.analytics) loadAnalytics();
       if (tab === 'reports' && !loadedTabs.reports) loadReports();
       if (tab === 'users' && !loadedTabs.users) loadUsers();
+    }}
+
+    function filterLLMLogs(query, windowValue = '7d') {{
+      const input = document.getElementById('llm-search-input');
+      const winSel = document.getElementById('llm-window-select');
+      const clearBtn = document.getElementById('llm-clear-search-btn');
+      if (input) input.value = query || '';
+      if (winSel && windowValue) winSel.value = windowValue;
+      if (clearBtn) clearBtn.classList.toggle('hidden', !(query || '').trim());
+      switchTab('llm');
+      loadLLMUsage(false);
+    }}
+
+    function handleLLMSearch() {{
+      const val = document.getElementById('llm-search-input')?.value.trim() || '';
+      const clearBtn = document.getElementById('llm-clear-search-btn');
+      if (clearBtn) clearBtn.classList.toggle('hidden', !val);
+      clearTimeout(llmSearchTimeout);
+      llmSearchTimeout = setTimeout(() => loadLLMUsage(false), 350);
+    }}
+
+    function clearLLMSearch() {{
+      const input = document.getElementById('llm-search-input');
+      const clearBtn = document.getElementById('llm-clear-search-btn');
+      if (input) input.value = '';
+      if (clearBtn) clearBtn.classList.add('hidden');
+      loadLLMUsage(false);
+    }}
+
+    function setAnalyticsSyncState(state, message) {{
+      const dot = document.getElementById('analytics-sync-dot');
+      const text = document.getElementById('analytics-sync-text');
+      const btn = document.getElementById('analytics-refresh-btn');
+      const icon = document.getElementById('analytics-refresh-icon');
+      const label = document.getElementById('analytics-refresh-label');
+      if (text) text.textContent = message;
+      if (dot) {{
+        dot.className = 'w-1.5 h-1.5 rounded-full ' + (
+          state === 'live' ? 'bg-emerald-400'
+          : state === 'syncing' ? 'bg-sky-400 animate-pulse'
+          : state === 'error' ? 'bg-rose-400'
+          : 'bg-zinc-500'
+        );
+      }}
+      if (btn) btn.disabled = state === 'syncing';
+      if (icon) icon.classList.toggle('animate-spin', state === 'syncing');
+      if (label) label.textContent = state === 'syncing' ? 'Syncing...' : 'Refresh';
+    }}
+
+    function setAnalyticsRange(range) {{
+      if (!['24h', '7d', '30d', 'all'].includes(range)) return;
+      analyticsRange = range;
+      document.querySelectorAll('.analytics-range-btn').forEach(btn => {{
+        const active = btn.dataset.analyticsRange === range;
+        btn.className = active
+          ? 'analytics-range-btn px-2.5 py-1 rounded-md font-medium bg-zinc-800 text-white transition'
+          : 'analytics-range-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition';
+      }});
+      loadAnalytics(false);
+    }}
+
+    function setPersonaChartMode(mode) {{
+      if (!['user_messages', 'unique_users', 'llm_tokens'].includes(mode)) return;
+      personaChartMode = mode;
+      document.querySelectorAll('.persona-mode-btn').forEach(btn => {{
+        const active = btn.dataset.personaMode === mode;
+        btn.className = active
+          ? 'persona-mode-btn px-2.5 py-1 rounded-md font-medium bg-zinc-800 text-white transition'
+          : 'persona-mode-btn px-2.5 py-1 rounded-md font-medium text-zinc-400 hover:text-zinc-200 transition';
+      }});
+      if (lastAnalyticsData) renderAnalyticsPersonaChart(lastAnalyticsData.top_personas || []);
+    }}
+
+    function renderAnalyticsDailyChart(days) {{
+      const host = document.getElementById('an-daily-chart');
+      const peakEl = document.getElementById('an-daily-peak');
+      if (!host) return;
+      if (!days.length) {{
+        host.innerHTML = '<p class="text-xs text-zinc-500">No daily activity recorded yet.</p>';
+        if (peakEl) peakEl.textContent = '';
+        return;
+      }}
+      const W = 720, H = 205;
+      const ml = 38, mr = 14, mt = 14, mb = 28;
+      const cw = W - ml - mr;
+      const ch = H - mt - mb;
+      const n = days.length;
+      const step = cw / n;
+      const barW = Math.max(6, Math.min(22, step * 0.62));
+      const maxVal = Math.max(1, ...days.map(d => Number(d.active_users || 0)));
+      const labelStep = n > 20 ? 5 : (n > 10 ? 2 : 1);
+
+      const gridLines = [0, 0.5, 1].map(t => {{
+        const y = mt + ch - ch * t;
+        return `<line x1="${{ml}}" y1="${{y.toFixed(1)}}" x2="${{W - mr}}" y2="${{y.toFixed(1)}}" stroke="#24242a" stroke-dasharray="${{t === 0 ? '' : '3 3'}}"/>
+                <text x="${{ml - 8}}" y="${{(y + 3.5).toFixed(1)}}" text-anchor="end" fill="#71717a" font-size="10" font-family="Inter, sans-serif">${{formatCompact(maxVal * t)}}</text>`;
+      }}).join('');
+
+      const xLabels = days.map((d, i) => {{
+        if (i % labelStep !== 0 && i !== n - 1) return '';
+        const x = ml + step * i + step / 2;
+        return `<text x="${{x.toFixed(1)}}" y="${{H - 8}}" text-anchor="middle" fill="#71717a" font-size="10" font-family="Inter, sans-serif">${{escapeHtml(d.label)}}</text>`;
+      }}).join('');
+
+      const bars = days.map((d, i) => {{
+        const cx = ml + step * i + step / 2;
+        const bx = cx - barW / 2;
+        const newU = Number(d.new_users || 0);
+        const retU = Number(d.returning_users || 0);
+        const tot = newU + retU;
+        let curY = mt + ch;
+        const segs = [];
+        if (newU > 0) {{
+          const sh = (newU / maxVal) * ch;
+          curY -= sh;
+          segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1.5, sh).toFixed(1)}}" rx="1.5" fill="#a1a1aa"/>`);
+        }}
+        if (retU > 0) {{
+          const sh = (retU / maxVal) * ch;
+          curY -= sh;
+          segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{curY.toFixed(1)}}" width="${{barW.toFixed(1)}}" height="${{Math.max(1.5, sh).toFixed(1)}}" rx="1.5" fill="#10b981"/>`);
+        }}
+        if (tot === 0) {{
+          segs.push(`<rect x="${{bx.toFixed(1)}}" y="${{(mt + ch - 2).toFixed(1)}}" width="${{barW.toFixed(1)}}" height="2" rx="1" fill="#27272a"/>`);
+        }}
+        const tip = encodeTip(d.day, [
+          {{ text: `${{formatNumber(tot)}} active users` }},
+          {{ cls: 'text-emerald-400', text: `${{formatNumber(retU)}} returning` }},
+          {{ cls: 'text-zinc-300', text: `${{formatNumber(newU)}} new` }},
+          {{ cls: 'text-zinc-400 pt-0.5 border-t border-zinc-800 mt-0.5', text: `${{formatNumber(d.messages || 0)}} user messages` }},
+        ]);
+        return `<g class="cursor-default" data-tip="${{tip}}"><rect x="${{(ml + step * i).toFixed(1)}}" y="${{mt}}" width="${{step.toFixed(1)}}" height="${{ch}}" fill="transparent"/>${{segs.join('')}}</g>`;
+      }}).join('');
+
+      host.innerHTML = `<svg viewBox="0 0 ${{W}} ${{H}}" class="w-full h-[210px] overflow-visible" role="img" aria-label="Daily new vs returning active users chart">${{gridLines}}${{xLabels}}${{bars}}</svg>`;
+      bindChartHover(host);
+      if (peakEl) peakEl.textContent = `Peak: ${{formatNumber(Math.max(0, ...days.map(d => Number(d.active_users || 0))))}} users/day`;
+    }}
+
+    function renderAnalyticsRetention(retention) {{
+      const host = document.getElementById('an-retention-bars');
+      const distHost = document.getElementById('an-day-dist');
+      if (host) {{
+        const rows = [
+          {{ key: 'd1', label: 'Day 1+ return' }},
+          {{ key: 'd3', label: 'Day 3+ return' }},
+          {{ key: 'd7', label: 'Day 7+ return' }},
+          {{ key: 'd30', label: 'Day 30+ return' }},
+        ];
+        host.innerHTML = rows.map(item => {{
+          const r = (retention && retention[item.key]) || {{ eligible: 0, returned: 0, rate: 0 }};
+          const pct = Number(r.rate || 0);
+          return `<div class="space-y-1">
+            <div class="flex items-center justify-between text-[11px] tabular-nums">
+              <span class="text-zinc-300 font-medium">${{item.label}}</span>
+              <span class="text-zinc-400">${{r.eligible ? `${{pct}}% · ${{formatNumber(r.returned)}} / ${{formatNumber(r.eligible)}}` : 'No eligible users'}}</span>
+            </div>
+            <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden"><div class="h-full rounded-full bg-emerald-400" style="width:${{r.eligible ? Math.max(pct > 0 ? 2 : 0, Math.min(100, pct)) : 0}}%"></div></div>
+          </div>`;
+        }}).join('');
+      }}
+      if (distHost) {{
+        const dist = (retention && retention.day_distribution) || [];
+        distHost.innerHTML = dist.length ? dist.map(item => {{
+          const pct = Number(item.pct || 0);
+          return `<div class="flex items-center gap-2 tabular-nums">
+            <span class="w-16 text-zinc-400 shrink-0">${{escapeHtml(item.label)}}</span>
+            <div class="flex-1 h-1.5 rounded-full bg-zinc-800 overflow-hidden"><div class="h-full rounded-full bg-zinc-300" style="width:${{pct > 0 ? Math.max(2, Math.min(100, pct)) : 0}}%"></div></div>
+            <span class="w-14 text-right text-zinc-300 shrink-0">${{formatNumber(item.count)}} (${{Math.round(pct)}}%)</span>
+          </div>`;
+        }}).join('') : '<p class="text-zinc-500">No active users yet.</p>';
+      }}
+    }}
+
+    function renderAnalyticsPersonaChart(personas) {{
+      const host = document.getElementById('an-persona-chart');
+      if (!host) return;
+      if (!personas.length) {{
+        host.innerHTML = '<p class="text-xs text-zinc-500">No persona activity recorded in this range.</p>';
+        return;
+      }}
+      const palette = ['#fafafa', '#10b981', '#a1a1aa', '#38bdf8', '#f59e0b', '#71717a'];
+      const sorted = [...personas].sort((a, b) => Number(b[personaChartMode] || 0) - Number(a[personaChartMode] || 0));
+      const top = sorted.slice(0, 6);
+      const total = Math.max(1, sorted.reduce((acc, p) => acc + Number(p[personaChartMode] || 0), 0));
+      const unitLabel = personaChartMode === 'user_messages' ? 'msgs' : (personaChartMode === 'unique_users' ? 'users' : 'tok');
+
+      const stackBar = top.map((p, idx) => {{
+        const val = Number(p[personaChartMode] || 0);
+        const pct = (val / total) * 100;
+        if (pct <= 0) return '';
+        const tip = encodeTip(p.name, [
+          {{ text: `${{formatNumber(val)}} ${{unitLabel}} (${{Math.round(pct)}}%)` }},
+          {{ cls: 'text-zinc-400', text: `${{formatNumber(p.unique_users)}} users · ${{formatNumber(p.returning_users)}} returning` }},
+        ]);
+        return `<div class="h-full first:rounded-l-full last:rounded-r-full" style="width:${{pct.toFixed(2)}}%;background:${{palette[idx % palette.length]}}" data-tip="${{tip}}"></div>`;
+      }}).join('');
+
+      const rows = top.map((p, idx) => {{
+        const val = Number(p[personaChartMode] || 0);
+        const pct = Math.round((val / total) * 100);
+        const color = palette[idx % palette.length];
+        return `<div class="space-y-1">
+          <div class="flex items-center justify-between gap-2 text-[11px]">
+            <div class="min-w-0 flex items-center gap-2">
+              <span class="w-2 h-2 rounded-sm shrink-0" style="background:${{color}}"></span>
+              <span class="font-medium text-zinc-100 truncate">${{escapeHtml(p.name)}}</span>
+              <span class="text-[10px] text-zinc-500 shrink-0">${{escapeHtml(p.visibility || '')}}</span>
+            </div>
+            <span class="tabular-nums text-zinc-400 shrink-0">${{pct}}% · ${{formatCompact(val)}} ${{unitLabel}}</span>
+          </div>
+          <div class="h-1.5 rounded-full bg-zinc-800 overflow-hidden"><div class="h-full rounded-full" style="width:${{val > 0 ? Math.max(2, pct) : 0}}%;background:${{color}}"></div></div>
+        </div>`;
+      }}).join('');
+
+      host.innerHTML = `<div class="h-3 rounded-full bg-zinc-800 overflow-hidden flex gap-px">${{stackBar}}</div><div class="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-2.5 pt-1">${{rows}}</div>`;
+      bindChartHover(host);
+    }}
+
+    function renderAnalyticsPersonas() {{
+      const tbody = document.getElementById('an-personas-tbody');
+      if (!tbody) return;
+      const personas = (lastAnalyticsData && lastAnalyticsData.top_personas) || [];
+      const query = (document.getElementById('an-persona-search')?.value || '').trim().toLowerCase();
+      const filtered = query
+        ? personas.filter(p => `${{p.name}} ${{p.creator_name}} ${{p.persona_id}}`.toLowerCase().includes(query))
+        : personas;
+
+      if (!filtered.length) {{
+        tbody.innerHTML = '<tr><td colspan="10" class="py-6 text-center text-zinc-500">No personas match the current filter.</td></tr>';
+        return;
+      }}
+
+      tbody.innerHTML = filtered.map((p, idx) => {{
+        const visBadge = p.visibility === 'public'
+          ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+          : p.visibility === 'private'
+            ? 'bg-zinc-800 text-zinc-300 border-surface-borderStrong'
+            : 'bg-rose-500/10 text-rose-300 border-rose-500/20';
+        const lastStr = p.last_chat_at ? new Date(p.last_chat_at).toLocaleString() : '—';
+        const filterVal = escapeHtml(p.persona_id || p.name || '');
+        return `<tr class="hover:bg-surface-hover/60 transition">
+          <td class="py-2.5 pr-2 text-zinc-500 tabular-nums">${{idx + 1}}</td>
+          <td class="py-2.5 px-2">
+            <button type="button" data-filter-log="${{filterVal}}" class="text-left group">
+              <div class="font-medium text-white group-hover:underline">${{escapeHtml(p.name)}}</div>
+              <div class="flex items-center gap-1.5 mt-0.5">
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-medium border ${{visBadge}}">${{escapeHtml(p.visibility || 'unknown')}}</span>
+                ${{p.creator_name ? `<span class="text-[10px] text-zinc-500">${{escapeHtml(p.creator_name)}}</span>` : ''}}
+              </div>
+            </button>
+          </td>
+          <td class="py-2.5 px-2 text-right tabular-nums text-white font-medium">${{formatNumber(p.user_messages)}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums">${{formatNumber(p.unique_users)}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums ${{p.returning_users > 0 ? 'text-emerald-400' : 'text-zinc-500'}}">${{formatNumber(p.returning_users)}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums">${{formatNumber(p.llm_requests)}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums">${{formatNumber(p.llm_tokens)}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums">${{p.avg_latency_ms ? `${{formatNumber(Math.round(p.avg_latency_ms))}}` : '—'}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums text-zinc-400">${{formatNumber(p.likes_count)}}</td>
+          <td class="py-2.5 pl-2 text-right tabular-nums whitespace-nowrap text-[11px] text-zinc-400">${{escapeHtml(lastStr)}}</td>
+        </tr>`;
+      }}).join('');
+    }}
+
+    function renderAnalyticsUsers() {{
+      const tbody = document.getElementById('an-users-tbody');
+      if (!tbody) return;
+      const users = (lastAnalyticsData && lastAnalyticsData.returning_users_list) || [];
+      const query = (document.getElementById('an-user-search')?.value || '').trim().toLowerCase();
+      const statusFilter = document.getElementById('an-user-status-filter')?.value || 'all';
+      const filtered = users.filter(u => {{
+        if (statusFilter === 'returning_any' && !u.is_returning) return false;
+        if (statusFilter !== 'all' && statusFilter !== 'returning_any' && u.status !== statusFilter) return false;
+        if (query && !`${{u.name}} ${{u.email}} ${{u.username}} ${{u.favorite_persona_name}}`.toLowerCase().includes(query)) return false;
+        return true;
+      }});
+
+      if (!filtered.length) {{
+        tbody.innerHTML = '<tr><td colspan="7" class="py-6 text-center text-zinc-500">No users match the current filters.</td></tr>';
+        return;
+      }}
+
+      const statusMeta = {{
+        power: ['Power', 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25'],
+        returning: ['Returning', 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'],
+        new: ['New', 'bg-sky-500/10 text-sky-300 border-sky-500/20'],
+        active: ['Active', 'bg-zinc-800 text-zinc-300 border-surface-borderStrong'],
+        inactive: ['Inactive', 'bg-zinc-800/60 text-zinc-500 border-surface-border'],
+      }};
+
+      tbody.innerHTML = filtered.map(u => {{
+        const [label, cls] = statusMeta[u.status] || statusMeta.inactive;
+        const lastStr = u.last_active_at ? new Date(u.last_active_at).toLocaleString() : '—';
+        const filterVal = escapeHtml(u.email || u.username || u.user_id || '');
+        return `<tr class="hover:bg-surface-hover/60 transition">
+          <td class="py-2.5 pr-3">
+            <button type="button" data-filter-log="${{filterVal}}" class="text-left group">
+              <div class="font-medium text-white group-hover:underline">${{escapeHtml(u.name || 'Unnamed')}}</div>
+              <div class="text-[11px] text-zinc-400">${{escapeHtml(u.email || (u.username ? `@${{u.username}}` : u.user_id))}}</div>
+            </button>
+          </td>
+          <td class="py-2.5 px-2 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full text-[10px] font-medium border ${{cls}}">${{label}}</span></td>
+          <td class="py-2.5 px-2 text-right tabular-nums text-white font-medium">${{formatNumber(u.active_days)}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums">${{formatNumber(u.total_messages)}}${{u.messages_in_range !== u.total_messages ? ` <span class="text-[10px] text-zinc-500">(${{formatNumber(u.messages_in_range)}})</span>` : ''}}</td>
+          <td class="py-2.5 px-2 text-right tabular-nums">${{formatNumber(u.personas_chatted)}}</td>
+          <td class="py-2.5 px-2 text-zinc-300">${{escapeHtml(u.favorite_persona_name || '—')}}</td>
+          <td class="py-2.5 pl-2 text-right tabular-nums whitespace-nowrap text-[11px] text-zinc-400">${{escapeHtml(lastStr)}}</td>
+        </tr>`;
+      }}).join('');
+    }}
+
+    document.getElementById('an-personas-tbody').addEventListener('click', (e) => {{
+      const btn = e.target.closest('button[data-filter-log]');
+      if (!btn) return;
+      filterLLMLogs(btn.dataset.filterLog || '', analyticsRange === '24h' ? '24h' : analyticsRange);
+    }});
+
+    document.getElementById('an-users-tbody').addEventListener('click', (e) => {{
+      const btn = e.target.closest('button[data-filter-log]');
+      if (!btn) return;
+      filterLLMLogs(btn.dataset.filterLog || '', analyticsRange === '24h' ? '24h' : analyticsRange);
+    }});
+
+    document.getElementById('llm-recent-usage').addEventListener('click', (e) => {{
+      const btn = e.target.closest('button[data-filter-log]');
+      if (!btn) return;
+      const winVal = document.getElementById('llm-window-select')?.value || '24h';
+      filterLLMLogs(btn.dataset.filterLog || '', winVal);
+    }});
+
+    async function loadAnalytics(isManual = false) {{
+      const seq = ++analyticsRequestSeq;
+      const errorBanner = document.getElementById('analytics-error-banner');
+      const errorText = document.getElementById('analytics-error-text');
+      setAnalyticsSyncState('syncing', 'Syncing...');
+
+      try {{
+        const url = `/api/auth/admin/analytics/?range=${{encodeURIComponent(analyticsRange)}}`;
+        const response = await fetch(url, {{
+          cache: 'no-store',
+          credentials: 'same-origin',
+          headers: {{ 'Accept': 'application/json' }},
+        }});
+        if (seq !== analyticsRequestSeq) return;
+        if (!response.ok) {{
+          throw new Error(response.status === 403 ? 'Session expired — reload the page to sign in again.' : `HTTP ${{response.status}}`);
+        }}
+        const data = await response.json();
+        if (seq !== analyticsRequestSeq) return;
+        loadedTabs.analytics = true;
+        lastAnalyticsData = data;
+        if (errorBanner) errorBanner.classList.add('hidden');
+
+        const ov = data.overview || {{}};
+        const rangeLabel = analyticsRange === 'all' ? 'All time' : analyticsRange;
+        document.getElementById('an-active-label').textContent = `Active Users · ${{rangeLabel}}`;
+        document.getElementById('an-returning-label').textContent = `Returning · ${{rangeLabel}}`;
+        document.getElementById('an-messages-label').textContent = `User Messages · ${{rangeLabel}}`;
+        document.getElementById('an-active').textContent = formatNumber(ov.active_users_in_range);
+        document.getElementById('an-active-breakdown').textContent =
+          `DAU ${{formatNumber(ov.dau)}} · WAU ${{formatNumber(ov.wau)}} · MAU ${{formatNumber(ov.mau)}}`;
+        document.getElementById('an-returning').textContent = formatNumber(ov.returning_users_in_range);
+        document.getElementById('an-returning-breakdown').textContent =
+          `${{ov.returning_rate_in_range || 0}}% returning · ${{formatNumber(ov.new_chatters_in_range)}} new`;
+        document.getElementById('an-returning-all').textContent = `${{ov.returning_rate_all_time || 0}}%`;
+        document.getElementById('an-returning-all-breakdown').textContent =
+          `${{formatNumber(ov.returning_users_all_time)}} / ${{formatNumber(ov.users_who_chatted)}} chatters (2+ days)`;
+        document.getElementById('an-messages').textContent = formatNumber(ov.messages_in_range);
+        document.getElementById('an-messages-breakdown').textContent =
+          `${{ov.avg_messages_per_active_user || 0}} avg/user${{ov.guest_messages_in_range ? ` · ${{formatNumber(ov.guest_messages_in_range)}} guest` : ''}}`;
+        document.getElementById('an-power').textContent = formatNumber(ov.power_users_3plus_days);
+        document.getElementById('an-power-breakdown').textContent =
+          `${{ov.avg_active_days_per_chatter || 0}} avg active days / chatter`;
+
+        const tabCountAn = document.getElementById('tab-count-analytics');
+        if (tabCountAn) tabCountAn.textContent = formatNumber(ov.wau);
+        const anTz = document.getElementById('an-tz-label');
+        if (anTz) anTz.textContent = data.timezone === 'Asia/Kolkata' ? 'IST (UTC+5:30)' : (data.timezone || 'UTC');
+
+        renderAnalyticsDailyChart(data.daily_activity || []);
+        renderAnalyticsRetention(data.retention || {{}});
+        renderAnalyticsPersonaChart(data.top_personas || []);
+        renderAnalyticsPersonas();
+        renderAnalyticsUsers();
+
+        const syncedAt = data.generated_at ? new Date(data.generated_at) : new Date();
+        setAnalyticsSyncState('live', `Synced ${{syncedAt.toLocaleTimeString()}}`);
+        if (isManual) showToast('Usage & retention analytics updated.', 'success');
+      }} catch (err) {{
+        if (seq !== analyticsRequestSeq) return;
+        setAnalyticsSyncState('error', 'Sync failed');
+        if (errorText) errorText.textContent = `Unable to load analytics: ${{err.message}}`;
+        if (errorBanner) errorBanner.classList.remove('hidden');
+        if (isManual) showToast('Failed to refresh analytics.', 'error');
+      }}
     }}
 
     function handleReportSearch() {{
@@ -1375,7 +2001,18 @@ class AdminConsoleWebView(View):
       setLLMSyncState('syncing', 'Syncing...');
 
       try {{
-        const response = await fetch('/api/llm/usage/', {{
+        const recentWindow = document.getElementById('llm-window-select')?.value || '24h';
+        const recentLimit = document.getElementById('llm-limit-select')?.value || '50';
+        const search = document.getElementById('llm-search-input')?.value.trim() || '';
+        const params = new URLSearchParams({{
+          recent_window: recentWindow,
+          recent_limit: recentLimit,
+        }});
+        if (search) params.set('search', search);
+        const clearBtn = document.getElementById('llm-clear-search-btn');
+        if (clearBtn) clearBtn.classList.toggle('hidden', !search);
+
+        const response = await fetch(`/api/llm/usage/?${{params.toString()}}`, {{
           cache: 'no-store',
           credentials: 'same-origin',
           headers: {{ 'Accept': 'application/json' }},
@@ -1464,14 +2101,46 @@ class AdminConsoleWebView(View):
         }}).join('') : '<tr><td colspan="5" class="py-4 text-center text-zinc-500">No recorded usage in the last 7 days.</td></tr>';
 
         const recent = data.recent || [];
+        const recentMeta = document.getElementById('llm-recent-meta');
+        if (recentMeta) {{
+          const winLbl = (data.recent_window || '24h') === 'all' ? 'all time' : (data.recent_window || '24h');
+          const totalMatch = Number(data.recent_total != null ? data.recent_total : recent.length);
+          recentMeta.textContent = `Showing ${{formatNumber(recent.length)}} of ${{formatNumber(totalMatch)}} · ${{winLbl}}`;
+        }}
         document.getElementById('llm-recent-usage').innerHTML = recent.length ? recent.map(item => {{
           const tokens = item.input_tokens == null && item.output_tokens == null
             ? '—' : formatNumber(Number(item.input_tokens || 0) + Number(item.output_tokens || 0));
           const detail = item.error_type || (item.response_status ? `HTTP ${{item.response_status}}` : '—');
           const statusColor = item.status === 'success' ? 'text-emerald-400'
             : item.status === 'rate_limited' ? 'text-amber-400' : 'text-rose-400';
-          return `<tr>
+
+          let userHtml = '<span class="text-zinc-600">—</span>';
+          if (item.user_is_guest) {{
+            userHtml = '<span class="px-1.5 py-0.5 rounded bg-zinc-800/80 border border-surface-border text-[10px] text-zinc-400">Guest</span>';
+          }} else if (item.user_name || item.user_email || item.user_username || item.user_id) {{
+            const primaryUser = item.user_name || (item.user_username ? `@${{item.user_username}}` : '') || item.user_email || String(item.user_id || '').slice(0, 12);
+            const secondaryUser = item.user_email || (item.user_username ? `@${{item.user_username}}` : '') || (item.user_id ? String(item.user_id).slice(0, 12) : '');
+            const filterUser = escapeHtml(item.user_email || item.user_username || item.user_id || '');
+            userHtml = `<button type="button" data-filter-log="${{filterUser}}" class="text-left group max-w-[160px] block">
+              <div class="text-zinc-100 font-medium truncate group-hover:underline">${{escapeHtml(primaryUser)}}</div>
+              ${{secondaryUser && secondaryUser !== primaryUser ? `<div class="text-[10px] text-zinc-500 truncate">${{escapeHtml(secondaryUser)}}</div>` : ''}}
+            </button>`;
+          }}
+
+          let personaHtml = '<span class="text-zinc-600">—</span>';
+          if (item.persona_name || item.persona_id) {{
+            const pLabel = item.persona_name || String(item.persona_id || '').slice(0, 12);
+            const filterPersona = escapeHtml(item.persona_id || item.persona_name || '');
+            personaHtml = `<button type="button" data-filter-log="${{filterPersona}}" class="text-left group max-w-[150px] block">
+              <div class="text-zinc-100 font-medium truncate group-hover:underline">${{escapeHtml(pLabel)}}</div>
+              ${{item.persona_visibility ? `<div class="text-[10px] text-zinc-500">${{escapeHtml(item.persona_visibility)}}</div>` : ''}}
+            </button>`;
+          }}
+
+          return `<tr class="hover:bg-surface-hover/40 transition">
             <td class="py-2 pr-3 whitespace-nowrap text-zinc-400 tabular-nums">${{escapeHtml(new Date(item.created_at).toLocaleString())}}</td>
+            <td class="py-2 px-2 align-top">${{userHtml}}</td>
+            <td class="py-2 px-2 align-top">${{personaHtml}}</td>
             <td class="py-2 px-2"><span class="text-[10px] uppercase tracking-wider text-zinc-500">${{escapeHtml(item.provider)}}</span><br><span class="font-mono text-zinc-100">${{escapeHtml(item.model)}}</span></td>
             <td class="py-2 px-2 whitespace-nowrap"><span class="px-1.5 py-0.5 rounded bg-zinc-800/80 border border-surface-border text-[10px] font-mono text-zinc-300">${{escapeHtml(item.purpose || 'chat')}}</span></td>
             <td class="py-2 px-2 font-medium ${{statusColor}}">${{escapeHtml(item.status)}}</td>
@@ -1479,7 +2148,7 @@ class AdminConsoleWebView(View):
             <td class="py-2 px-2 text-right tabular-nums">${{formatNumber(item.duration_ms)}} ms</td>
             <td class="py-2 pl-2 text-zinc-500 font-mono text-[11px]">${{escapeHtml(detail)}}</td>
           </tr>`;
-        }}).join('') : '<tr><td colspan="7" class="py-4 text-center text-zinc-500">No provider attempts in the last 24 hours.</td></tr>';
+        }}).join('') : '<tr><td colspan="9" class="py-4 text-center text-zinc-500">No provider attempts match the current filters.</td></tr>';
 
         const syncedAt = data.generated_at ? new Date(data.generated_at) : new Date();
         setLLMSyncState('live', `Synced ${{syncedAt.toLocaleTimeString()}}`);
@@ -1740,7 +2409,7 @@ class AdminConsoleWebView(View):
     window.addEventListener('scroll', hideChartTooltip, {{ passive: true }});
     document.addEventListener('DOMContentLoaded', () => {{
       const initialHash = (location.hash || '').replace('#', '').toLowerCase();
-      if (['users', 'reports', 'llm'].includes(initialHash)) {{
+      if (['users', 'analytics', 'reports', 'llm'].includes(initialHash)) {{
         switchTab(initialHash, false);
       }} else {{
         loadUsers();

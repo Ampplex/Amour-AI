@@ -1444,3 +1444,145 @@ class LLMUsageViewTests(TestCase):
         self.assertEqual(models_by_name["qwen.qwen3-32b-v1:0"]["failures"], 1)
         self.assertEqual(models_by_name["qwen.qwen3-32b-v1:0"]["input_tokens"], 0)
         self.assertEqual(payload["recent"][0]["model"], "qwen/qwen3-32b")
+
+    @override_settings(CONSOLE_PASSWORD="console-test-password")
+    def test_llm_usage_returns_user_persona_attribution_and_filters(self):
+        import json
+        from datetime import timedelta
+        from django.contrib.auth import get_user_model
+        from django.utils import timezone
+        from authentication.console_auth import CONSOLE_SESSION_KEY
+        from memory.models import Persona
+        from response_generator.models import LLMRequestMetric
+        from response_generator.observability import record_llm_request
+
+        User = get_user_model()
+        alice = User.objects.create_user(
+            email="alice@example.com",
+            name="Alice Vance",
+            username="alicev",
+            password="testpassword123",
+        )
+        persona = Persona.objects.create(
+            creator=alice,
+            name="Elena",
+            visibility="public",
+        )
+
+        record_llm_request(
+            provider="groq",
+            model="qwen/qwen3.8-27b",
+            purpose="chat",
+            status="success",
+            duration_ms=320,
+            input_tokens=100,
+            output_tokens=50,
+            response_status=200,
+            user_id=str(alice.id),
+            persona_id=str(persona.id),
+            persona_name="Elena",
+        )
+        record_llm_request(
+            provider="groq",
+            model="qwen/qwen3.8-27b",
+            purpose="regenerate",
+            status="success",
+            duration_ms=410,
+            input_tokens=120,
+            output_tokens=60,
+            response_status=200,
+            user_id="guest",
+            persona_id="non-uuid-legacy",
+            persona_name="Legacy Mia",
+        )
+        older = LLMRequestMetric.objects.create(
+            provider="bedrock",
+            model="qwen.qwen3-32b-v1:0",
+            purpose="continue",
+            status="success",
+            duration_ms=600,
+            input_tokens=80,
+            output_tokens=40,
+            user=alice,
+            user_identifier=str(alice.id),
+            persona=persona,
+            persona_identifier=str(persona.id),
+            persona_name="Elena",
+        )
+        LLMRequestMetric.objects.filter(id=older.id).update(created_at=timezone.now() - timedelta(days=3))
+
+        # Verify attribution fields & safe non-UUID handling on saved records
+        guest_row = LLMRequestMetric.objects.get(user_identifier="guest")
+        self.assertIsNone(guest_row.user_id)
+        self.assertIsNone(guest_row.persona_id)
+        self.assertEqual(guest_row.persona_name, "Legacy Mia")
+
+        req = RequestFactory().get("/api/llm/usage/?recent_window=7d&search=alicev")
+        req.session = {CONSOLE_SESSION_KEY: True}
+        res = LLMUsageView.as_view()(req)
+        self.assertEqual(res.status_code, 200)
+        data = json.loads(res.content.decode("utf-8"))
+        self.assertEqual(data["recent_window"], "7d")
+        self.assertEqual(data["recent_total"], 2)
+        self.assertEqual(data["recent"][0]["user_name"], "Alice Vance")
+        self.assertEqual(data["recent"][0]["user_email"], "alice@example.com")
+        self.assertEqual(data["recent"][0]["user_username"], "alicev")
+        self.assertEqual(data["recent"][0]["persona_name"], "Elena")
+        self.assertEqual(data["recent"][0]["persona_visibility"], "public")
+        self.assertFalse(data["recent"][0]["user_is_guest"])
+
+        guest_req = RequestFactory().get("/api/llm/usage/?search=Legacy%20Mia")
+        guest_req.session = {CONSOLE_SESSION_KEY: True}
+        guest_data = json.loads(LLMUsageView.as_view()(guest_req).content.decode("utf-8"))
+        self.assertEqual(guest_data["recent_total"], 1)
+        self.assertTrue(guest_data["recent"][0]["user_is_guest"])
+        self.assertEqual(guest_data["recent"][0]["persona_name"], "Legacy Mia")
+        self.assertEqual(guest_data["recent"][0]["purpose"], "regenerate")
+
+    def test_generator_and_call_llm_forward_attribution_and_purpose(self):
+        fake_response = MagicMock()
+        fake_response.status_code = 200
+        fake_response.headers = {}
+        fake_response.json.return_value = {
+            "choices": [{"message": {"content": "Hello."}}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+        }
+        with (
+            patch("response_generator.llm_client.get_llm_configuration", return_value=("key", "https://api.groq.com/openai/v1", ["qwen/qwen3.8-27b"])),
+            patch("response_generator.llm_client.get_groq_api_keys", return_value=["key"]),
+            patch("response_generator.llm_client.settings.RESPONSE_LLM_PROVIDER", "groq"),
+            patch("response_generator.llm_client.requests.post", return_value=fake_response),
+            patch("response_generator.llm_client.record_llm_request") as mock_record,
+        ):
+            call_llm(
+                messages=[{"role": "user", "content": "Hi"}],
+                purpose="continue",
+                user_id="user-123",
+                persona_id="persona-456",
+                persona_name="Elena",
+            )
+        recorded = mock_record.call_args.kwargs
+        self.assertEqual(recorded["purpose"], "continue")
+        self.assertEqual(recorded["user_id"], "user-123")
+        self.assertEqual(recorded["persona_id"], "persona-456")
+        self.assertEqual(recorded["persona_name"], "Elena")
+
+        with (
+            patch("response_generator.generator.retrieve_context_for_user", return_value=""),
+            patch("response_generator.generator.call_llm", return_value=("Fresh reply.", "test-model")) as mock_call,
+        ):
+            generate_companion_reply(
+                message="",
+                namespace="usr_u1_persona_p1",
+                persona_name="Custom Nickname",
+                metric_user_id="u1",
+                metric_persona_id="p1",
+                metric_persona_name="Elena",
+                is_autonomous_continue=True,
+                persist_exchange_to_memory=False,
+            )
+        call_kwargs = mock_call.call_args.kwargs
+        self.assertEqual(call_kwargs["purpose"], "continue")
+        self.assertEqual(call_kwargs["user_id"], "u1")
+        self.assertEqual(call_kwargs["persona_id"], "p1")
+        self.assertEqual(call_kwargs["persona_name"], "Elena")

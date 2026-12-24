@@ -23,6 +23,8 @@ from .views import (
     TokenRefreshAPIView,
 )
 
+from .analytics_view import AdminEngagementAnalyticsView
+
 urlpatterns = [
     path("google/", GoogleAuthView.as_view(), name="auth-google"),
     path("check-username/", UsernameAvailabilityView.as_view(), name="auth-check-username"),
@@ -45,5 +47,6 @@ urlpatterns = [
     path("admin/users/<str:user_id>/", AdminUserDetailView.as_view(), name="auth-admin-user-detail"),
     path("admin/reports/", AdminReportsView.as_view(), name="auth-admin-reports"),
     path("admin/reports/<uuid:report_id>/", AdminReportDetailView.as_view(), name="auth-admin-report-detail"),
+    path("admin/analytics/", AdminEngagementAnalyticsView.as_view(), name="auth-admin-analytics"),
 ]
 

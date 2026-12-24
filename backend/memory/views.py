@@ -472,6 +472,7 @@ class ChatMemoryView(APIView):
 
         if not persona_name:
             persona_name = "Companion"
+        canonical_persona_name = persona_obj.name if persona_obj and persona_obj.name else persona_name
 
         # Resolve User model instance
         user_obj = request.user if request.user.is_authenticated else None
@@ -715,6 +716,9 @@ class ChatMemoryView(APIView):
                 regenerate_direction=clean_regenerate_direction,
                 response_style=active_response_style,
                 custom_style_instruction=custom_style_instruction,
+                metric_user_id=str(user_id) if user_id else "",
+                metric_persona_id=str(persona_id) if persona_id else "",
+                metric_persona_name=canonical_persona_name,
             )
 
             if result.get("success") is False:
