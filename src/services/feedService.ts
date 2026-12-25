@@ -27,9 +27,9 @@ export interface PaginatedFeedResponse {
 
 const LIKED_STORAGE_KEY = '@amour_liked_persona_ids';
 const FOLLOWED_STORAGE_KEY = '@amour_followed_publishers';
-const FEED_CACHE_KEY = '@amour_feed_cache_window_v4';
+const FEED_CACHE_KEY = '@amour_feed_cache_window_v5';
 const FEED_TAGS_CACHE_KEY = '@amour_feed_tags_v1';
-const OLD_FEED_CACHE_KEY = '@amour_feed_cache_window';
+const OLD_FEED_CACHE_KEY = '@amour_feed_cache_window_v4';
 const ANON_DEVICE_ID_KEY = '@amour_anon_device_id';
 
 let cachedDeviceId: string | null = null;
@@ -309,7 +309,7 @@ export async function fetchFeedPage(
   const [interactionsResult, personasRes] = await Promise.all([
     syncUserInteractions(userId),
     tryServerFetch(
-      `/memory/personas/?visibility=public&page=${page}&page_size=${pageSize}${tagQuery}`
+      `/memory/personas/?visibility=public&sort=trending&page=${page}&page_size=${pageSize}${tagQuery}`
     ),
   ]);
 

@@ -1269,3 +1269,213 @@ class OptionalJWTAuthenticationTests(TestCase):
 
         strict_res = self.client.post("/api/memory/clear/", **headers)
         self.assertEqual(strict_res.status_code, 401)
+
+
+class PublicFeedLeaderboardRankingTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.client = Client()
+
+        from datetime import timedelta
+        from django.contrib.auth import get_user_model
+        from django.utils import timezone
+        from memory.models import Persona
+
+        User = get_user_model()
+        self.now = timezone.now()
+        self.Persona = Persona
+        self.creator_a = User.objects.create_user(
+            email="rank-creator-a@example.com",
+            password="pass",
+            name="Creator A",
+        )
+        self.creator_b = User.objects.create_user(
+            email="rank-creator-b@example.com",
+            password="pass",
+            name="Creator B",
+        )
+        self.creator_c = User.objects.create_user(
+            email="rank-creator-c@example.com",
+            password="pass",
+            name="Creator C",
+        )
+        self.users = [
+            User.objects.create_user(
+                email=f"chatter-{i}@example.com",
+                password="pass",
+                name=f"Chatter {i}",
+            )
+            for i in range(6)
+        ]
+        self.two_weeks_ago = self.now - timedelta(days=14)
+        self.ninety_days_ago = self.now - timedelta(days=90)
+
+    def tearDown(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    def _create_persona(self, creator, name, created_at, likes_count=0, chats_count=0):
+        p = self.Persona.objects.create(
+            creator=creator,
+            name=name,
+            visibility="public",
+            is_community=True,
+            likes_count=likes_count,
+            chats_count=chats_count,
+        )
+        self.Persona.objects.filter(id=p.id).update(created_at=created_at)
+        p.refresh_from_db()
+        return p
+
+    def _create_msg(self, user, persona, sender="user", created_at=None, ns="ns"):
+        from memory.models import PersonaChatMessage
+        m = PersonaChatMessage.objects.create(
+            user=user,
+            user_identifier=str(user.id),
+            persona=persona,
+            persona_identifier=str(persona.id),
+            namespace=ns,
+            sender=sender,
+            text="hi",
+        )
+        if created_at is not None:
+            PersonaChatMessage.objects.filter(id=m.id).update(created_at=created_at)
+        return m
+
+    def test_blended_ranking_prefers_broad_returning_and_liked_over_spam_and_self_activity(self):
+        from datetime import timedelta
+        from django.core.cache import cache
+        from memory.models import PersonaLike
+        from response_generator.models import LLMRequestMetric
+
+        # 1. Broadly engaging persona (3 users, 1 returning across 2 days, 10 likes)
+        broad_hit = self._create_persona(self.creator_a, "Broad Hit", self.two_weeks_ago, likes_count=10)
+        for u in self.users[:3]:
+            self._create_msg(u, broad_hit, created_at=self.now - timedelta(days=2), ns=f"bh-{u.id}")
+        self._create_msg(self.users[0], broad_hit, created_at=self.now - timedelta(days=1), ns="bh-ret")
+
+        # 2. Highly liked persona with zero messages
+        most_liked = self._create_persona(self.creator_b, "Most Liked", self.two_weeks_ago, likes_count=25)
+
+        # 3. Single power-user spam (1 user, 50 messages — capped at 20, 0 likes)
+        single_spam = self._create_persona(self.creator_b, "Single Spam", self.two_weeks_ago, likes_count=0)
+        for i in range(50):
+            self._create_msg(self.users[0], single_spam, created_at=self.now - timedelta(hours=1), ns=f"sp-{i}")
+
+        # 4. Creator self-chat & self-like + failed LLM errors (should all be ignored)
+        self_boosted = self._create_persona(self.creator_c, "Self Boosted", self.two_weeks_ago, likes_count=1)
+        PersonaLike.objects.create(
+            persona=self_boosted,
+            user=self.creator_c,
+            user_identifier=str(self.creator_c.id),
+        )
+        for i in range(20):
+            self._create_msg(self.creator_c, self_boosted, created_at=self.now - timedelta(hours=2), ns=f"self-{i}")
+        for _ in range(10):
+            LLMRequestMetric.objects.create(
+                provider="test",
+                model="test-model",
+                status="error",
+                user=self.users[0],
+                user_identifier=str(self.users[0].id),
+                persona=self_boosted,
+                persona_identifier=str(self_boosted.id),
+            )
+
+        # 5. Brand-new untested persona (2h old, gets exploration boost over 14d self-boosted/stale)
+        brand_new = self._create_persona(self.creator_c, "Brand New", self.now - timedelta(hours=2), likes_count=0)
+
+        cache.clear()
+        res = self.client.get("/api/memory/personas/?visibility=public&page=1&page_size=3")
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["count"], 5)
+        self.assertTrue(body["has_more"])
+        self.assertEqual(
+            [p["name"] for p in body["results"]],
+            ["Broad Hit", "Most Liked", "Single Spam"],
+        )
+
+        res_p2 = self.client.get("/api/memory/personas/?visibility=public&page=2&page_size=3")
+        self.assertEqual(res_p2.status_code, 200)
+        self.assertFalse(res_p2.json()["has_more"])
+        self.assertEqual(
+            [p["name"] for p in res_p2.json()["results"]],
+            ["Brand New", "Self Boosted"],
+        )
+
+        # Explicit sort modes
+        likes_res = self.client.get("/api/memory/personas/?visibility=public&sort=most_liked&page=1&page_size=5")
+        self.assertEqual(likes_res.status_code, 200)
+        self.assertEqual(
+            [p["name"] for p in likes_res.json()["results"][:2]],
+            ["Most Liked", "Broad Hit"],
+        )
+
+        newest_res = self.client.get("/api/memory/personas/?visibility=public&sort=newest&page=1&page_size=5")
+        self.assertEqual(newest_res.status_code, 200)
+        self.assertEqual(newest_res.json()["results"][0]["name"], brand_new.name)
+
+    def test_age_decay_safety_penalties_and_creator_diversity(self):
+        from datetime import timedelta
+        from django.core.cache import cache
+        from memory.models import ContentReport
+
+        # Equal recent engagement: 14d persona beats 90d persona due to age gravity
+        old_hit = self._create_persona(self.creator_a, "Old Hit", self.ninety_days_ago, likes_count=10)
+        fresh_hit = self._create_persona(self.creator_a, "Fresh Hit", self.two_weeks_ago, likes_count=10)
+        # Third persona by creator_a (higher raw score than creator_b, should defer behind creator_b via diversity cap)
+        third_a = self._create_persona(self.creator_a, "Third By A", self.two_weeks_ago, likes_count=10)
+        other_b = self._create_persona(self.creator_b, "Other By B", self.two_weeks_ago, likes_count=3)
+        # Actioned report strongly downranks even with strong stats
+        reported = self._create_persona(self.creator_c, "Reported Hit", self.two_weeks_ago, likes_count=15)
+
+        for p in (old_hit, fresh_hit, third_a, reported):
+            for u in self.users[:2]:
+                self._create_msg(u, p, created_at=self.now - timedelta(days=1), ns=f"div-{p.id}-{u.id}")
+
+        # Duplicate dismissed reports should NOT penalize fresh_hit
+        for u in self.users[:3]:
+            ContentReport.objects.create(
+                user=u,
+                user_identifier=str(u.id),
+                persona_id=str(fresh_hit.id),
+                reason="spam",
+                status="dismissed",
+            )
+        # One actioned report penalizes reported strongly
+        ContentReport.objects.create(
+            user=self.users[0],
+            user_identifier=str(self.users[0].id),
+            persona_id=str(reported.id),
+            reason="harmful",
+            status="actioned",
+        )
+
+        # Single user submitting 5 pending reports against other_b deduplicates to 1 reporter (no penalty)
+        for _ in range(5):
+            ContentReport.objects.create(
+                user=self.users[0],
+                user_identifier=str(self.users[0].id),
+                persona_id=str(other_b.id),
+                reason="spam",
+                status="pending",
+            )
+
+        cache.clear()
+        res = self.client.get("/api/memory/personas/?visibility=public&page=1&page_size=10")
+        self.assertEqual(res.status_code, 200)
+        names = [p["name"] for p in res.json()["results"]]
+
+        # Fresh Hit outranks Old Hit; Creator A limited to 2 slots before Other By B; Reported Hit sinks last
+        self.assertLess(names.index("Fresh Hit"), names.index("Old Hit"))
+        self.assertLess(names.index("Other By B"), names.index("Old Hit"))
+        self.assertEqual(names[-1], "Reported Hit")
+
+        # Newly published persona appears immediately even while signals cache is warm
+        instant_new = self._create_persona(self.creator_c, "Instant New", self.now, likes_count=0)
+        res2 = self.client.get("/api/memory/personas/?visibility=public&page=1&page_size=10")
+        self.assertIn(instant_new.name, [p["name"] for p in res2.json()["results"]])
+
+

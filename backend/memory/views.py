@@ -1465,10 +1465,290 @@ class GenerateAvatarPersonaView(APIView):
             return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+FEED_RANKING_CACHE_KEY = "memory:feed_engagement_signals:v1"
+FEED_RANKING_CACHE_TTL_SECONDS = 120
+FEED_USER_MSG_WINDOW_DAYS = 30
+FEED_LLM_WINDOW_DAYS = 14
+FEED_PER_USER_MSG_CAP = 20
+FEED_NEW_PERSONA_BOOST_HOURS = 168.0  # 7 days
+FEED_GRAVITY_EXPONENT = 0.35
+FEED_DIVERSITY_TOP_WINDOW = 10
+FEED_DIVERSITY_MAX_PER_CREATOR = 2
+_FEED_GUEST_IDENTIFIERS = {"", "guest", "anonymous"}
+
+
+def _is_feed_guest_identifier(identifier: str) -> bool:
+    norm = (identifier or "").strip().lower()
+    return norm in _FEED_GUEST_IDENTIFIERS or norm.startswith("guest_")
+
+
+def _get_feed_engagement_signals():
+    """
+    Computes and caches lightweight per-persona engagement and safety signals
+    for the public discovery feed (TTL: 120s). Excludes creator self-activity
+    and guests, caps per-user message volume to prevent single-user hijacking,
+    counts returning users (>= 2 distinct active days in 30d), filters LLM
+    metrics to successful requests only (14d), and deduplicates safety reports
+    by reporter while ignoring dismissed reports.
+    """
+    from collections import defaultdict
+    from datetime import timedelta
+    from django.core.cache import cache
+    from django.db.models import Count, F
+    from django.db.models.functions import TruncDate
+    from django.utils import timezone
+    from .models import ContentReport, Persona, PersonaChatMessage, PersonaLike
+    from response_generator.models import LLMRequestMetric
+
+    cached = cache.get(FEED_RANKING_CACHE_KEY)
+    if cached is not None:
+        return cached
+
+    now = timezone.now()
+    current_tz = timezone.get_current_timezone()
+    since_msgs = now - timedelta(days=FEED_USER_MSG_WINDOW_DAYS)
+    since_llm = now - timedelta(days=FEED_LLM_WINDOW_DAYS)
+
+    creator_by_pid = {
+        str(pid): str(cid)
+        for pid, cid in Persona.objects.filter(creator__isnull=False).values_list("id", "creator_id")
+    }
+    creator_id_set = set(creator_by_pid.values())
+
+    def _is_creator(pid_str: str, uid_str: str) -> bool:
+        return bool(uid_str) and creator_by_pid.get(pid_str) == uid_str
+
+    # 1. Rolling 30d user messages grouped by (persona, user, day) so we can
+    #    compute unique users, returning users (>= 2 distinct days), and
+    #    per-user capped message volume without loading message text.
+    per_persona_user_msgs = defaultdict(lambda: defaultdict(int))
+    per_persona_user_days = defaultdict(lambda: defaultdict(int))
+    for row in (
+        PersonaChatMessage.objects.filter(
+            sender="user",
+            created_at__gte=since_msgs,
+        )
+        .exclude(persona_identifier="")
+        .annotate(day=TruncDate("created_at", tzinfo=current_tz))
+        .values("persona_identifier", "user_identifier", "day")
+        .annotate(cnt=Count("id"))
+    ):
+        pid = str(row["persona_identifier"] or "").strip()
+        uid = str(row["user_identifier"] or "").strip()
+        if not pid or _is_feed_guest_identifier(uid) or _is_creator(pid, uid):
+            continue
+        per_persona_user_msgs[pid][uid] += int(row["cnt"] or 0)
+        if row["day"] is not None:
+            per_persona_user_days[pid][uid] += 1
+
+    # 2. Rolling 14d successful LLM requests (covers cleared chats; ignores errors/retries)
+    llm_success_capped = defaultdict(int)
+    for row in (
+        LLMRequestMetric.objects.filter(
+            created_at__gte=since_llm,
+            status="success",
+        )
+        .exclude(persona_identifier="")
+        .values("persona_identifier", "user_identifier")
+        .annotate(reqs=Count("id"))
+    ):
+        pid = str(row["persona_identifier"] or "").strip()
+        uid = str(row["user_identifier"] or "").strip()
+        if not pid or _is_creator(pid, uid):
+            continue
+        llm_success_capped[pid] += min(int(row["reqs"] or 0), FEED_PER_USER_MSG_CAP)
+
+    # 3. Creator self-likes so creators cannot artificially boost their own cards
+    creator_liked_ids = {
+        str(pid)
+        for pid in PersonaLike.objects.filter(
+            persona__creator__isnull=False,
+            user_id=F("persona__creator_id"),
+        )
+        .values_list("persona_id", flat=True)
+        .distinct()
+    }
+    if creator_id_set:
+        for row_pid, row_uid in PersonaLike.objects.filter(
+            persona__creator__isnull=False,
+            user__isnull=True,
+            user_identifier__in=creator_id_set,
+        ).values_list("persona_id", "user_identifier"):
+            pid = str(row_pid)
+            if _is_creator(pid, str(row_uid or "").strip()):
+                creator_liked_ids.add(pid)
+
+    # 4. Content reports deduplicated by reporter (dismissed reports ignored)
+    pending_reporters = defaultdict(set)
+    actioned_reporters = defaultdict(set)
+    for row in (
+        ContentReport.objects.filter(status__in=("pending", "reviewed", "actioned"))
+        .exclude(persona_id="")
+        .values("persona_id", "user_identifier", "reporter_email", "status", "id")
+    ):
+        pid = str(row["persona_id"] or "").strip()
+        if not pid:
+            continue
+        reporter_key = (
+            str(row["user_identifier"] or "").strip()
+            or str(row["reporter_email"] or "").strip().lower()
+            or f"report:{row['id']}"
+        )
+        if row["status"] == "actioned":
+            actioned_reporters[pid].add(reporter_key)
+        else:
+            pending_reporters[pid].add(reporter_key)
+
+    all_pids = (
+        set(per_persona_user_msgs.keys())
+        | set(llm_success_capped.keys())
+        | creator_liked_ids
+        | set(pending_reporters.keys())
+        | set(actioned_reporters.keys())
+    )
+    signals = {}
+    for pid in all_pids:
+        user_msgs = per_persona_user_msgs.get(pid, {})
+        user_days = per_persona_user_days.get(pid, {})
+        signals[pid] = {
+            "unique_users": len(user_msgs),
+            "returning_users": sum(1 for d in user_days.values() if d >= 2),
+            "capped_user_messages": sum(min(c, FEED_PER_USER_MSG_CAP) for c in user_msgs.values()),
+            "llm_success_requests": llm_success_capped.get(pid, 0),
+            "creator_liked": pid in creator_liked_ids,
+            "pending_reporters": len(pending_reporters.get(pid, ())),
+            "actioned_reporters": len(actioned_reporters.get(pid, ())),
+        }
+
+    cache.set(FEED_RANKING_CACHE_KEY, signals, FEED_RANKING_CACHE_TTL_SECONDS)
+    return signals
+
+
+def _rank_persona_ids_by_engagement(queryset):
+    """
+    Ranks personas using a blended, time-decayed engagement score:
+      - unique users (30d, excl. creator & guests)
+      - returning users (>= 2 distinct active days in 30d)
+      - log-scaled capped user messages (30d) & successful LLM requests (14d)
+      - log-scaled likes_count (excl. creator self-like) & gentle chats_count baseline
+      - linear 7-day new-persona exploration boost + gentle age gravity
+      - safety penalties for actioned/repeated non-dismissed ContentReports
+      - creator diversity cap inside the top 10 engaged results
+
+    Persona metadata (including likes_count, visibility, created_at) is always
+    read live so new publishes and likes take effect immediately while heavy
+    aggregate signals are cached for 120s.
+    """
+    import math
+    from django.utils import timezone
+
+    meta_rows = list(
+        queryset.values(
+            "id",
+            "creator_id",
+            "publisher_handle",
+            "likes_count",
+            "chats_count",
+            "created_at",
+        )
+    )
+    if not meta_rows:
+        return []
+
+    signals = _get_feed_engagement_signals()
+    now = timezone.now()
+
+    for row in meta_rows:
+        pid_str = str(row["id"])
+        sig = signals.get(pid_str)
+        unique_users = sig["unique_users"] if sig else 0
+        returning_users = sig["returning_users"] if sig else 0
+        capped_msgs = sig["capped_user_messages"] if sig else 0
+        llm_success = sig["llm_success_requests"] if sig else 0
+        creator_liked = sig["creator_liked"] if sig else False
+        pending_reporters = sig["pending_reporters"] if sig else 0
+        actioned_reporters = sig["actioned_reporters"] if sig else 0
+
+        raw_likes = max(0, int(row["likes_count"] or 0))
+        effective_likes = max(0, raw_likes - (1 if creator_liked else 0))
+        chats_count = max(0, int(row["chats_count"] or 0))
+
+        engagement = (
+            4.0 * unique_users
+            + 6.0 * returning_users
+            + 2.0 * math.log1p(capped_msgs)
+            + 1.5 * math.log1p(llm_success)
+            + 8.0 * math.log1p(effective_likes)
+            + 0.5 * math.log1p(chats_count)
+        )
+
+        created_at = row["created_at"]
+        if created_at is not None:
+            age_hours = max(0.0, (now - created_at).total_seconds() / 3600.0)
+            created_ts = created_at.timestamp()
+        else:
+            age_hours = 99999.0
+            created_ts = 0.0
+
+        new_boost = (
+            3.0 * (1.0 - age_hours / FEED_NEW_PERSONA_BOOST_HOURS)
+            if age_hours < FEED_NEW_PERSONA_BOOST_HOURS
+            else 0.0
+        )
+        score = (engagement + new_boost) / ((age_hours + 24.0) ** FEED_GRAVITY_EXPONENT)
+
+        if actioned_reporters >= 1:
+            score *= 0.15
+        elif pending_reporters >= 3:
+            score *= 0.5
+        elif pending_reporters == 2:
+            score *= 0.75
+
+        row["_score"] = score
+        row["_created_ts"] = created_ts
+        row["_is_penalized"] = actioned_reporters >= 1
+
+    meta_rows.sort(key=lambda r: (r["_score"], r["_created_ts"]), reverse=True)
+
+    # Soft creator diversity pass: cap any single creator in the top window
+    # while never promoting zero-score or actioned-report personas ahead of
+    # clean active ones.
+    top_selected = []
+    deferred = []
+    penalized = []
+    creator_counts = {}
+    overflow_start = len(meta_rows)
+
+    for idx, row in enumerate(meta_rows):
+        if len(top_selected) >= FEED_DIVERSITY_TOP_WINDOW or row["_score"] <= 0.0:
+            overflow_start = idx
+            break
+        if row["_is_penalized"]:
+            penalized.append(row["id"])
+            continue
+        creator_key = (
+            str(row["creator_id"])
+            if row["creator_id"]
+            else (row["publisher_handle"] or "").strip().lower()
+        )
+        if not creator_key or creator_counts.get(creator_key, 0) < FEED_DIVERSITY_MAX_PER_CREATOR:
+            top_selected.append(row["id"])
+            if creator_key:
+                creator_counts[creator_key] = creator_counts.get(creator_key, 0) + 1
+        else:
+            deferred.append(row["id"])
+
+    rest = [row["id"] for row in meta_rows[overflow_start:] if not row["_is_penalized"]]
+    rest_penalized = [row["id"] for row in meta_rows[overflow_start:] if row["_is_penalized"]]
+    return top_selected + deferred + rest + penalized + rest_penalized
+
+
 class PersonaListCreateView(APIView):
     """
     Lists personas from PostgreSQL database (Neon) or creates a new Persona
     forged in Closi Studio. Supports pagination for high-performance home feed.
+    Public discovery feed defaults to blended, time-decayed engagement & likes
+    ranking. Supports ?sort=trending|popular|most_liked|newest.
     """
     permission_classes = [AllowAny]
 
@@ -1481,16 +1761,13 @@ class PersonaListCreateView(APIView):
         creator_id = request.query_params.get("creator_id") or request.query_params.get("user_id")
         visibility = request.query_params.get("visibility")
         tag_slug = (request.query_params.get("tag") or "").strip().lower()
+        sort_param = (request.query_params.get("sort") or "").strip().lower()
+
         active_persona_tags = Prefetch(
             "persona_tags",
             queryset=PersonaTag.objects.filter(tag__is_active=True).select_related("tag"),
         )
-        queryset = (
-            Persona.objects.select_related("creator")
-            .prefetch_related(active_persona_tags)
-            .all()
-            .order_by("-created_at")
-        )
+        queryset = Persona.objects.all()
 
         if creator_id:
             queryset = queryset.filter(creator_id=creator_id)
@@ -1509,6 +1786,39 @@ class PersonaListCreateView(APIView):
                 persona_tags__tag__is_active=True,
             ).distinct()
 
+        is_public_feed = visibility == "public" and not creator_id and scope != "my_personas"
+        if sort_param in ("popular", "leaderboard", "trending", "for_you"):
+            sort_mode = "trending"
+        elif sort_param in ("most_liked", "likes", "top_liked"):
+            sort_mode = "most_liked"
+        elif sort_param in ("newest", "recent", "latest"):
+            sort_mode = "newest"
+        else:
+            sort_mode = "trending" if is_public_feed else "newest"
+
+        def _fetch_ordered_personas(id_slice):
+            if not id_slice:
+                return []
+            fetched = {
+                p.id: p
+                for p in Persona.objects.select_related("creator")
+                .prefetch_related(active_persona_tags)
+                .filter(id__in=id_slice)
+            }
+            return [fetched[pid] for pid in id_slice if pid in fetched]
+
+        def _get_ordered_qs():
+            order_fields = (
+                ("-likes_count", "-chats_count", "-created_at")
+                if sort_mode == "most_liked"
+                else ("-created_at",)
+            )
+            return (
+                queryset.select_related("creator")
+                .prefetch_related(active_persona_tags)
+                .order_by(*order_fields)
+            )
+
         page_param = request.query_params.get("page")
         if page_param is not None:
             try:
@@ -1520,10 +1830,18 @@ class PersonaListCreateView(APIView):
             except ValueError:
                 page_size = 5
 
-            total_count = queryset.count()
             start = (page - 1) * page_size
             end = start + page_size
-            items = queryset[start:end]
+
+            if sort_mode == "trending":
+                ranked_ids = _rank_persona_ids_by_engagement(queryset)
+                total_count = len(ranked_ids)
+                items = _fetch_ordered_personas(ranked_ids[start:end])
+            else:
+                ordered_qs = _get_ordered_qs()
+                total_count = ordered_qs.count()
+                items = ordered_qs[start:end]
+
             serializer = PersonaSerializer(items, many=True)
             return Response({
                 "results": serializer.data,
@@ -1533,7 +1851,13 @@ class PersonaListCreateView(APIView):
                 "has_more": end < total_count,
             }, status=status.HTTP_200_OK)
 
-        serializer = PersonaSerializer(queryset, many=True)
+        if sort_mode == "trending":
+            ranked_ids = _rank_persona_ids_by_engagement(queryset)
+            items = _fetch_ordered_personas(ranked_ids)
+        else:
+            items = _get_ordered_qs()
+
+        serializer = PersonaSerializer(items, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def post(self, request):
@@ -2539,6 +2863,8 @@ class ContentReportView(APIView):
             details=details,
             status="pending",
         )
+        from django.core.cache import cache
+        cache.delete(FEED_RANKING_CACHE_KEY)
 
         email_dispatched = False
         if user_email:

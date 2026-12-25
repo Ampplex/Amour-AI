@@ -193,6 +193,10 @@ class PersonaChatMessage(models.Model):
             models.Index(fields=["user_identifier", "persona_identifier", "created_at"]),
             models.Index(fields=["namespace", "created_at"]),
             models.Index(fields=["client_message_id"]),
+            models.Index(
+                fields=["sender", "created_at", "persona_identifier"],
+                name="msg_sender_time_persona_idx",
+            ),
         ]
 
     @property
